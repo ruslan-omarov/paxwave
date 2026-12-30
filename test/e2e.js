@@ -1,0 +1,158 @@
+'use strict';
+// Сквозной тест: запускает настоящий браузер и проходит основные сценарии.
+const { _electron } = require('playwright');
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const assert = require('node:assert');
+
+const FAKE_KEY = ['sk', 'ant', 'api03', 'abcdefghijklmnopqrstuvwxyz'].join('-');
+const pages = {
+  '/': `<title>GPU для банков</title><h1>GPU для банков Казахстана</h1><p>Контакт: sales@vendor.kz, ключ ${FAKE_KEY}</p><a href="/two">дальше</a>`,
+  '/two': '<title>Вторая страница</title><p>Резервное копирование HYCU</p>',
+  '/login': '<title>Вход</title><p>секретный кабинет</p><input type="password">',
+  '/evil': '<title><img src=x onerror=alert(1)></title><p>evil</p><script>document.title="<b>x</b>"; window.probe=typeof require+typeof process+typeof window.izden</script>',
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, label, ms = 15000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { try { const v = await fn(); if (v) return v; } catch {} await sleep(200); }
+  throw new Error('не дождались: ' + label);
+}
+
+(async () => {
+  const server = http.createServer((q, s) => { s.writeHead(pages[q.url] ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' }); s.end(pages[q.url] || 'нет'); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'izden-'));
+  const root = path.join(__dirname, '..');
+  const extra = process.getuid?.() === 0 ? ['--no-sandbox'] : [];
+  const launch = () => _electron.launch({ args: [...extra, root], env: { ...process.env, IZDEN_USER_DATA: dir } });
+  const shots = process.env.SHOTS;
+  let app = await launch();
+  let ui = await app.firstWindow();
+  const errors = [];
+  ui.on('pageerror', (e) => errors.push(e.message));
+  ui.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await ui.waitForSelector('#address');
+  const call = (...a) => ui.evaluate((x) => window.izden.call(...x), a);
+  const go = async (v) => { await ui.fill('#address', v); await ui.press('#address', 'Enter'); };
+  const shot = async (name) => {
+    if (!shots) return;
+    await sleep(700);
+    // снимок всего экрана (вместе с веб-страницей), если есть ImageMagick
+    const out = path.join(shots, name + '.png');
+    try { require('node:child_process').execFileSync('import', ['-window', 'root', out]); } catch { await ui.screenshot({ path: out }); }
+  };
+  const step = (s) => console.log('ok -', s);
+  await shot('01-home');
+
+  await go(base + '/');
+  await until(async () => (await call('state')).memory.pages === 1, 'страница в памяти');
+  step('страница открылась и запомнилась');
+  const found = await call('memory:search', 'gpu банк', 0);
+  assert.strictEqual(found[0].title, 'GPU для банков');
+  assert.ok(!JSON.stringify(found).includes('abcdefghij'));
+  step('поиск по памяти, ключ не сохранён');
+
+  await go(base + '/two');
+  await until(async () => (await call('state')).memory.pages === 2, 'вторая страница');
+  await ui.click('#back');
+  await until(async () => (await ui.inputValue('#address')) === base + '/', 'назад');
+  step('навигация назад');
+
+  await go(base + '/login');
+  await sleep(2000);
+  assert.strictEqual((await call('state')).memory.pages, 2);
+  step('страница с паролем не запоминается');
+
+  await go('@private ' + base + '/two');
+  await sleep(2000);
+  let st = await call('state');
+  assert.ok(st.tabs.at(-1).private);
+  assert.strictEqual((await call('memory:search', 'hycu', 0))[0].visits, 1);
+  step('приватная вкладка не пишет в память');
+
+  await go(base + '/evil');
+  await sleep(2000);
+  const probe = await app.evaluate(async ({ webContents }) => {
+    const wc = webContents.getAllWebContents().find((w) => w.getURL().endsWith('/evil'));
+    return wc.executeJavaScript('window.probe');
+  });
+  assert.strictEqual(probe, 'undefinedundefinedundefined');
+  assert.strictEqual(await ui.locator('#tabs img, #tabs b').count(), 0);
+  step('сайт не видит Node и API браузера, HTML из заголовка не внедряется');
+
+  await ui.click('#star');
+  await until(async () => (await call('state')).bookmarks.length === 1, 'избранное');
+  step('избранное');
+
+  await go('@memory gpu');
+  await until(() => ui.locator('#memlist .card').count(), 'панель памяти');
+  await shot('02-memory');
+  step('@memory открывает панель');
+
+  await go('@monitor ' + base + '/two');
+  await ui.waitForSelector('#agenturls');
+  await ui.click('text=Создать агента');
+  await until(async () => (await call('agents:list')).agents[0]?.last_run, 'агент отработал');
+  pages['/two'] = '<title>Вторая страница</title><p>Новая цена HYCU</p>';
+  await call('agents:run', 1);
+  await until(async () => (await call('agents:list')).report.includes('+ Новая цена HYCU'), 'отчёт');
+  await shot('03-agents');
+  step('агент заметил изменение');
+
+  await ui.click('nav [data-panel=shield]');
+  await ui.waitForSelector('#panelbody textarea');
+  await shot('04-shield');
+  await ui.click('nav [data-panel=settings]');
+  await ui.waitForSelector('#apikey');
+  await shot('05-settings');
+  step('панели Shield и настроек');
+
+  await ui.click('#aibtn');
+  await ui.fill('#question', 'что тут?');
+  await ui.click('#panelbody button.primary');
+  await until(async () => (await ui.locator('#answer .card').count()) > 0, 'ответ AI');
+  assert.match(await ui.locator('#answer').innerText(), /модель|ключ/i);
+  step('AI без настройки сообщает, чего не хватает');
+
+  await ui.click('#panelclose');
+  const before = (await call('state')).tabs.length;
+  await call('tab:new', false);
+  await call('tab:close', (await call('state')).activeId);
+  assert.strictEqual((await call('state')).tabs.length, before);
+  step('открытие и закрытие вкладок');
+
+  // возврат закрытой вкладки и вторая вкладка для проверки восстановления
+  await call('tab:open', base + '/two');
+  await sleep(1500);
+  const opened = (await call('state')).activeId;
+  await call('tab:close', opened);
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.flatMap((i) => i.submenu?.items || []).find((i) => i.label === 'Вернуть закрытую вкладку').click());
+  await until(async () => (await call('state')).tabs.some((t) => t.url === base + '/two' && t.id !== opened), 'вкладка вернулась');
+  step('закрытая вкладка возвращается');
+
+  const last = await call('state');
+  const activeUrl = last.tabs.find((t) => t.id === last.activeId).url;
+  await app.close();
+  app = await launch();
+  ui = await app.firstWindow();
+  await ui.waitForSelector('#address');
+  st = await until(async () => { const s = await ui.evaluate(() => window.izden.call('state')); return s.memory.pages >= 2 && s; }, 'перезапуск');
+  assert.ok(st.tabs.every((t) => !t.private));
+  assert.strictEqual(st.bookmarks.length, 1);
+  assert.strictEqual(st.tabs.find((t) => t.id === st.activeId).url, activeUrl);
+  step('после перезапуска вкладки, память и избранное на месте, приватная вкладка не восстановлена');
+  const sleeping = st.tabs.find((t) => t.id !== st.activeId && t.url);
+  await ui.evaluate((id) => window.izden.call('tab:select', id), sleeping.id);
+  await until(() => app.evaluate(({ webContents }, url) => webContents.getAllWebContents().some((w) => w.getURL() === url), sleeping.url), 'фоновая вкладка загрузилась');
+  step('восстановленная фоновая вкладка загружается при переключении');
+  await app.close();
+
+  server.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.deepStrictEqual(errors, []);
+  console.log('E2E пройден');
+})().catch((e) => { console.error(e); process.exit(1); });

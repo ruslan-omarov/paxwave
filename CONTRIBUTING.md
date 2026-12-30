@@ -1,8 +1,8 @@
-# Как развивать Izden на своём компьютере
+# Как развивать Erkin на своём компьютере
 
 ```bash
-git clone https://github.com/ruslan-omarov/izden.git
-cd izden
+git clone https://github.com/ruslan-omarov/erkin.git
+cd erkin
 npm ci
 npm start
 ```
@@ -14,7 +14,7 @@ npm start
 
 ## Свой навык без программирования
 Положите файл `что-угодно.json` в папку `skills` внутри данных приложения
-(macOS: `~/Library/Application Support/Izden/skills/`):
+(macOS: `~/Library/Application Support/Erkin/skills/`):
 ```json
 { "title": "Найти тендерные сроки", "scope": "page", "prompt": "Выпиши все даты и сроки." }
 ```

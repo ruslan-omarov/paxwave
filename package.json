@@ -1,6 +1,6 @@
 {
-  "name": "erkin",
-  "version": "0.2.0",
+  "name": "paxwave",
+  "version": "0.4.0",
   "description": "Open-source AI browser with local memory, data protection and agents",
   "main": "src/main/main.js",
   "scripts": {
@@ -25,13 +25,13 @@
     "electron-builder": "^26.18.0",
     "playwright": "^1.66.1"
   },
-  "productName": "Erkin",
+  "productName": "Paxwave",
   "engines": {
     "node": ">=22.13"
   },
   "build": {
-    "appId": "kz.erkin.browser",
-    "productName": "Erkin",
+    "appId": "kz.paxwave.browser",
+    "productName": "Paxwave",
     "files": [
       "src/**/*",
       "package.json"
@@ -48,7 +48,7 @@
       "category": "public.app-category.productivity",
       "identity": "-",
       "hardenedRuntime": false,
-      "artifactName": "Erkin-${version}-mac-${arch}.${ext}",
+      "artifactName": "Paxwave-${version}-mac-${arch}.${ext}",
       "extendInfo": {
         "NSCameraUsageDescription": "A website is asking to use the camera",
         "NSMicrophoneUsageDescription": "A website is asking to use the microphone",
@@ -69,18 +69,18 @@
       ]
     },
     "nsis": {
-      "artifactName": "ErkinSetup-${version}.${ext}"
+      "artifactName": "PaxwaveSetup-${version}.${ext}"
     },
     "linux": {
       "target": [
         "AppImage"
       ],
       "category": "Network",
-      "artifactName": "Erkin-${version}-linux-${arch}.${ext}"
+      "artifactName": "Paxwave-${version}-linux-${arch}.${ext}"
     }
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/ruslan-omarov/erkin.git"
+    "url": "https://github.com/ruslan-omarov/paxwave.git"
   }
 }

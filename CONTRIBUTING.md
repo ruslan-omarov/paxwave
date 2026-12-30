@@ -1,8 +1,8 @@
-# Как развивать Erkin на своём компьютере
+# Как развивать Paxwave на своём компьютере
 
 ```bash
-git clone https://github.com/ruslan-omarov/erkin.git
-cd erkin
+git clone https://github.com/ruslan-omarov/paxwave.git
+cd paxwave
 npm ci
 npm start
 ```
@@ -14,7 +14,7 @@ npm start
 
 ## Свой навык без программирования
 Положите файл `что-угодно.json` в папку `skills` внутри данных приложения
-(macOS: `~/Library/Application Support/Erkin/skills/`):
+(macOS: `~/Library/Application Support/Paxwave/skills/`):
 ```json
 { "title": "Найти тендерные сроки", "scope": "page", "prompt": "Выпиши все даты и сроки." }
 ```

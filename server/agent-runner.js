@@ -9,7 +9,7 @@ const agents = require('../src/core/agents');
 
 async function main(argv) {
   const config = JSON.parse(fs.readFileSync(argv[0] || path.join(__dirname, 'agents.json'), 'utf8'));
-  const dataDir = process.env.ERKIN_DATA || path.join(__dirname, 'data');
+  const dataDir = process.env.PAXWAVE_DATA || path.join(__dirname, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   const store = new Store(path.join(dataDir, 'agents.db'));
   const known = agents.listAgents(store);

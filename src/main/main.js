@@ -7,18 +7,23 @@ const agents = require('../core/agents');
 const ai = require('../core/ai');
 const commands = require('../core/commands');
 const shield = require('../core/shield');
+const policies = require('../core/policy');
 const skills = require('../core/skills');
 const i18n = require('../core/i18n');
 const { t } = i18n;
 const { Vault, originOf, readScript, fillScript } = require('../core/vault');
 
-if (process.env.ERKIN_USER_DATA) app.setPath('userData', process.env.ERKIN_USER_DATA);
+if (process.env.PAXWAVE_USER_DATA) app.setPath('userData', process.env.PAXWAVE_USER_DATA);
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
 const TOOLBAR = 52, SIDEBAR = 230, PANEL = 380;
 let win, store, vault, tray, settings, quitting = false;
 const closed = []; // недавно закрытые обычные вкладки
 let tabs = [], activeId = null, nextId = 1, panelOpen = false;
+let policy = {}; // настройки, заданные организацией
+let overlayOpen = false; // палитра команд: страница прячется, чтобы не перекрывать её
+let split = null; // пара вкладок, открытых рядом: [левая, правая]
+const SLEEP_AFTER = Number(process.env.PAXWAVE_SLEEP_MS) || 30 * 60000; // фоновая вкладка засыпает и освобождает память
 const sessionKeys = {}; // если системное шифрование недоступно, ключ живёт только до выхода
 const running = new Set();
 const warned = new Set();
@@ -65,7 +70,7 @@ const send = (channel, data) => win && !win.isDestroyed() && win.webContents.sen
 function publicState() {
   return {
     activeId, panelOpen, blocked, dark: nativeTheme.shouldUseDarkColors,
-    tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url, loading: t.loading, private: t.private, error: t.error, favicon: t.favicon,
+    tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url, loading: t.loading, private: t.private, error: t.error, asleep: Boolean(t.asleep), favicon: t.favicon,
       canBack: Boolean(t.view?.webContents.navigationHistory.canGoBack()),
       canForward: Boolean(t.view?.webContents.navigationHistory.canGoForward()) })),
     bookmarks: store.bookmarks(),
@@ -77,18 +82,48 @@ function publicState() {
 function layout() {
   if (!win) return;
   const { width, height } = win.getContentBounds();
+  const pair = split && split.includes(activeId) ? split : null;
+  const space = Math.max(0, width - SIDEBAR - (panelOpen ? PANEL : 0)), half = Math.floor((space - 6) / 2);
   for (const t of tabs) {
     if (!t.view) continue;
-    const visible = t.id === activeId && Boolean(t.url) && !t.error;
+    const side = pair ? pair.indexOf(t.id) : -1;
+    const visible = !overlayOpen && (side >= 0 || t.id === activeId) && Boolean(t.url) && !t.error;
     t.view.setVisible(visible);
-    if (visible) t.view.setBounds({ x: SIDEBAR, y: TOOLBAR, width: Math.max(0, width - SIDEBAR - (panelOpen ? PANEL : 0)), height: Math.max(0, height - TOOLBAR) });
+    if (visible) t.view.setBounds({ x: SIDEBAR + (side === 1 ? half + 6 : 0), y: TOOLBAR, width: Math.max(0, side < 0 ? space : half), height: Math.max(0, height - TOOLBAR) });
+  }
+}
+
+function toggleSplit() {
+  if (split) { split = null; return update(); }
+  const i = tabs.findIndex((t) => t.id === activeId);
+  const mate = [...tabs.slice(i + 1), ...tabs.slice(0, i).reverse()].find((t) => t.url && !t.error);
+  if (!mate || !active()?.url) return send('toast', 'split.need');
+  split = [activeId, mate.id];
+  update();
+}
+
+// Уснувшая вкладка загружается заново при переключении. Не усыпляем видимые, приватные, играющие звук и с начатым вводом
+async function sleepTabs() {
+  for (const tab of tabs) {
+    if (tab.id === activeId || split?.includes(tab.id)) { tab.seen = Date.now(); continue; }
+    const wc = tab.view?.webContents;
+    if (!wc || tab.private || tab.error || tab.loading || wc.isCurrentlyAudible() || Date.now() - (tab.seen || 0) < SLEEP_AFTER) continue;
+    const typed = await wc.executeJavaScriptInIsolatedWorld(999, [{ code:
+      "[...document.querySelectorAll('input,textarea')].some((e) => e.value !== e.defaultValue) || !!document.querySelector('[contenteditable=true]')" }]).catch(() => true);
+    if (typed || tab.id === activeId || !tab.view) continue;
+    destroyView(tab);
+    tab.asleep = true;
+    update();
   }
 }
 
 function update() {
   // восстановленная после запуска вкладка загружается, когда на неё переключились
   const t = active();
-  if (win && t && t.url && !t.view && !t.error) ensureView(t).webContents.loadURL(t.url).catch(() => {});
+  if (t) t.seen = Date.now();
+  for (const x of split?.includes(activeId) ? split.map((id) => tabs.find((y) => y.id === id)) : [t]) {
+    if (win && x && x.url && !x.view && !x.error) { x.asleep = false; ensureView(x).webContents.loadURL(x.url).catch(() => {}); }
+  }
   layout();
   if (store) send('state', publicState());
   if (settings) {
@@ -138,11 +173,15 @@ function hardenSession(ses) {
     item.once('done', (_ev, state) => sync(state));
     send('open-panel', 'downloads');
   });
-  ses.setUserAgent(ses.getUserAgent().replace(/\s(Electron|erkin|Erkin)\/\S+/g, ''), `${i18n.language()},en`);
+  ses.setUserAgent(ses.getUserAgent().replace(/\s(Electron|paxwave|Paxwave)\/\S+/g, ''), `${i18n.language()},en`);
   ses.webRequest.onBeforeRequest((d, cb) => {
     if (settings.blockTrackers && d.resourceType !== 'mainFrame' && shield.isTracker(d.url)) {
       blocked++;
       return cb({ cancel: true });
+    }
+    if (settings.blockTrackers && d.resourceType === 'mainFrame' && d.method === 'GET') {
+      const clean = shield.stripTracking(d.url);
+      if (clean !== d.url) return cb({ redirectURL: clean });
     }
     if (settings.httpsOnly && d.resourceType === 'mainFrame' && d.url.startsWith('http://')) {
       const host = shield.hostOf(d.url);
@@ -201,6 +240,8 @@ function ensureView(tab) {
     return { action: 'deny' };
   });
   wc.on('context-menu', (_e, p) => contextMenu(tab, p));
+  // щелчок по правой половине делает её вкладку активной: адресная строка показывает именно её
+  wc.on('focus', () => { if (split?.includes(tab.id) && activeId !== tab.id) { activeId = tab.id; update(); } });
   wc.on('did-create-window', (popup) => {
     const child = popup.webContents;
     child.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -277,6 +318,7 @@ function closeTab(id) {
   if (i < 0) return;
   const gone = tabs[i];
   if (!gone.private && gone.url) { closed.push({ url: gone.url, index: i }); if (closed.length > 25) closed.shift(); }
+  if (split?.includes(id)) split = null;
   destroyView(gone);
   tabs.splice(i, 1);
   if (!tabs.length) return void newTab();
@@ -307,7 +349,7 @@ function contextMenu(tab, p) {
   const items = [];
   if (p.linkURL && shield.isWebUrl(p.linkURL)) {
     items.push({ label: t('ctx.openlink'), click: () => newTab(p.linkURL, { private: tab.private, after: tab.id, background: true }) },
-      { label: t('ctx.copylink'), click: () => clipboard.writeText(p.linkURL) }, { type: 'separator' });
+      { label: t('ctx.copylink'), click: () => clipboard.writeText(shield.stripTracking(p.linkURL)) }, { type: 'separator' });
   }
   if (p.isEditable) items.push({ role: 'cut', label: t('cut') }, { role: 'copy', label: t('copy') }, { role: 'paste', label: t('paste') }, { type: 'separator' });
   else if (p.selectionText) {
@@ -324,7 +366,7 @@ function contextMenu(tab, p) {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1360, height: 860, minWidth: 900, minHeight: 560, title: 'Erkin', backgroundColor: nativeTheme.shouldUseDarkColors ? '#171721' : '#f2f0eb',
+    width: 1360, height: 860, minWidth: 900, minHeight: 560, title: 'Paxwave', backgroundColor: nativeTheme.shouldUseDarkColors ? '#171721' : '#f2f0eb',
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 19 } } : {}),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
@@ -354,7 +396,7 @@ async function runOne(agent) {
   try {
     const results = await agents.runAgent(store, agent);
     const n = results.filter((r) => r.status === 'changed').length;
-    if (n && Notification.isSupported()) new Notification({ title: `Erkin: ${agent.name}`, body: t('agent.notify', { n }) }).show();
+    if (n && Notification.isSupported()) new Notification({ title: `Paxwave: ${agent.name}`, body: t('agent.notify', { n }) }).show();
   } finally {
     running.delete(agent.id);
     send('agents-changed');
@@ -459,6 +501,13 @@ function registerIpc() {
     if (text) wc.findInPage(String(text), { forward: forward !== false, findNext: true }); else wc.stopFindInPage('clearSelection');
   });
   handle('panel', (open) => { panelOpen = Boolean(open); update(); });
+  handle('overlay', (open) => { overlayOpen = Boolean(open); layout(); });
+  handle('insights', () => ({
+    ...store.insights(), ...store.stats(), blocked,
+    hasAi: Object.keys(settings.keys).length > 0 || Object.keys(sessionKeys).length > 0 || Boolean(settings.models[settings.provider]),
+    hasAgent: agents.listAgents(store).length > 0,
+  }));
+  handle('split', () => toggleSplit());
   handle('bookmark', () => { const t = active(); if (t?.url) store.toggleBookmark(t.url, t.title); update(); });
 
   handle('memory:search', (q, sinceDays) => store.search(String(q || ''), { sinceDays: Number(sinceDays) || 0 }));
@@ -469,7 +518,7 @@ function registerIpc() {
     store.forgetAll(); store.log('user', 'memory.forgetAll'); update(); return true;
   });
   handle('memory:export', async () => {
-    const { filePath } = await dialog.showSaveDialog(win, { defaultPath: 'erkin-memory.json' });
+    const { filePath } = await dialog.showSaveDialog(win, { defaultPath: 'paxwave-memory.json' });
     if (!filePath) return false;
     fs.writeFileSync(filePath, JSON.stringify(store.exportAll(), null, 2), { mode: 0o600 });
     store.log('user', 'memory.export'); return true;
@@ -485,12 +534,13 @@ function registerIpc() {
 
   handle('settings:get', () => {
     const { keys, session: _s, ...rest } = settings;
-    return { ...rest, hasKey: Object.fromEntries(Object.keys(ai.PROVIDERS).map((p) => [p, Boolean(keys[p] || sessionKeys[p])])), providers: ai.PROVIDERS, version: app.getVersion() };
+    return { ...rest, hasKey: Object.fromEntries(Object.keys(ai.PROVIDERS).map((p) => [p, Boolean(keys[p] || sessionKeys[p])])), providers: ai.PROVIDERS, managed: Object.keys(policy), version: app.getVersion() };
   });
   handle('settings:set', (patch) => {
     const look = [settings.language, settings.theme].join();
     const allowed = ['language', 'theme', 'searchEngine', 'searxngUrl', 'memoryEnabled', 'retentionDays', 'excluded', 'blockTrackers', 'httpsOnly', 'provider', 'models', 'aiEnabled'];
     for (const k of allowed) if (k in patch) settings[k] = patch[k];
+    policies.apply(settings, policy);
     saveSettings();
     store.prune(settings.retentionDays);
     store.log('user', 'settings.change', Object.keys(patch).join(','));
@@ -563,11 +613,12 @@ function registerIpc() {
     return { system: ai.SYSTEM, prompt: p.prompt, masked: p.counts, local: p.local, provider };
   });
   handle('skills', () => skills.load(file('skills')));
+  handle('skills:save', (spec) => skills.save(file('skills'), spec || {}));
   handle('audit:verify', () => store.verifyChain());
   handle('memory:proof', async (id) => {
     const proof = store.proof(Number(id));
     if (!proof) return false;
-    const { filePath } = await dialog.showSaveDialog(win, { defaultPath: `erkin-proof-${proof.seq}.json` });
+    const { filePath } = await dialog.showSaveDialog(win, { defaultPath: `paxwave-proof-${proof.seq}.json` });
     if (!filePath) return false;
     fs.writeFileSync(filePath, JSON.stringify(proof, null, 2), { mode: 0o600 });
     store.log('user', 'proof.export', String(proof.seq));
@@ -596,6 +647,8 @@ function buildMenu() {
     ] },
     { role: 'editMenu', label: t('menu.edit') },
     { label: t('menu.view'), submenu: [
+      { label: t('pal.split'), accelerator: 'CmdOrCtrl+Shift+D', click: toggleSplit },
+      { label: t('pal.title'), accelerator: 'CmdOrCtrl+K', click: ui('open-palette') },
       { label: t('menu.addressbar'), accelerator: 'CmdOrCtrl+L', click: ui('focus-address') },
       { label: t('find'), accelerator: 'CmdOrCtrl+F', click: ui('open-find') },
       { label: t('ai.panel'), accelerator: 'CmdOrCtrl+J', click: ui('open-panel', 'ai') },
@@ -615,7 +668,7 @@ function buildMenu() {
   ]));
 }
 
-// ссылки из других приложений (когда Erkin выбран браузером по умолчанию)
+// ссылки из других приложений (когда Paxwave выбран браузером по умолчанию)
 const pending = [];
 app.on('open-url', (e, url) => {
   e.preventDefault();
@@ -636,8 +689,11 @@ function buildTray() {
 app.whenReady().then(() => {
   fs.mkdirSync(app.getPath('userData'), { recursive: true });
   settings = loadSettings();
+  // испорченная политика не должна молча снимать защиту: не запускаемся
+  try { policy = policies.load(process.env.PAXWAVE_POLICY || undefined); } catch (e) { dialog.showErrorBox('Paxwave', e.message); return app.exit(1); }
+  policies.apply(settings, policy);
   applyLook();
-  store = new Store(file('erkin.db'));
+  store = new Store(file('paxwave.db'));
   store.prune(settings.retentionDays);
   const restore = [...settings.session];
   for (const url of restore.length ? restore : ['']) {
@@ -656,6 +712,7 @@ app.whenReady().then(() => {
   pending.splice(0).forEach((url) => newTab(url));
   buildTray();
   setInterval(tick, 60000);
+  setInterval(() => sleepTabs().catch((e) => console.error('sleep', e.message)), Math.min(60000, SLEEP_AFTER));
   setTimeout(tick, 5000);
 });
 

@@ -128,6 +128,7 @@ function errorHint(error) {
 }
 
 function render(s) {
+  $('aibtn').hidden = s.aiEnabled === false;
   state = s;
   const tab = s.tabs.find((t) => t.id === s.activeId) || {};
   renderTabs(s);
@@ -329,6 +330,11 @@ async function shieldPanel(body) {
   body.append(toggle('memoryEnabled', 'Запоминать страницы', 'Кроме приватных вкладок и страниц с паролем'),
     toggle('blockTrackers', 'Блокировать трекеры', `С момента запуска заблокировано: ${state.blocked || 0}`),
     toggle('httpsOnly', 'Только HTTPS', 'Незащищённые адреса открываются по HTTPS'),
+    toggle('aiEnabled', 'AI включён', 'Выключите, и ничего не будет отправляться моделям'),
+    ...(Object.keys(cfg.permissions || {}).length ? [h('h3', {}, 'Разрешения сайтов')] : []),
+    ...Object.entries(cfg.permissions || {}).map(([origin, p]) => h('div', { className: 'card' }, h('b', {}, origin),
+      h('div', { className: 'muted' }, Object.entries(p).map(([k, v]) => `${k}: ${v ? 'разрешено' : 'запрещено'}`).join(', ')),
+      h('div', { className: 'row' }, h('button', { onclick: async () => { await call('permissions:reset', origin); openPanel('shield'); } }, 'Сбросить')))),
     h('h3', {}, 'Защищённые сайты'),
     h('p', { className: 'muted' }, 'Izden не запоминает их и не отправляет в облачный AI. Домены со словом bank защищены всегда.'),
     field('Домены, по одному в строке', excluded),
@@ -384,7 +390,56 @@ async function settingsPanel(body) {
   h('p', { className: 'muted' }, `Izden ${cfg.version}, открытый код по лицензии Apache-2.0`));
 }
 
+async function passwordsPanel(body) {
+  const msg = h('p', { className: 'muted', role: 'status' });
+  const list = h('div', { id: 'vaultlist' });
+  const run = async (fn, done) => {
+    try { if (await fn() !== false) msg.textContent = done; await load(); } catch (e) { msg.textContent = errorText(e); }
+  };
+  const load = async () => {
+    const d = await call('vault:list');
+    const items = [...d.items].sort((a, b) => Number(b.here) - Number(a.here));
+    list.replaceChildren(...(items.length ? items.map((c) => h('div', { className: 'card' },
+      h('b', {}, c.origin.replace(/^https?:\/\//, '')), h('div', { className: 'muted' }, c.username || 'без логина'),
+      h('div', { className: 'row' },
+        c.here && h('button', { className: 'primary', onclick: () => run(() => call('vault:fill', c.id), 'Подставлено.') }, 'Подставить'),
+        h('button', { onclick: () => run(() => call('vault:copy', c.id), 'Скопировано на 30 секунд.') }, 'Копировать'),
+        h('button', { className: 'danger', onclick: () => run(() => call('vault:remove', c.id), 'Удалено.') }, 'Удалить'))))
+      : [h('p', { className: 'muted' }, 'Сохранённых паролей нет.')]));
+  };
+  const url = h('input', { id: 'vault-url', placeholder: 'https://example.com' });
+  const user = h('input', { id: 'vault-user', autocomplete: 'off' });
+  const pass = h('input', { id: 'vault-pass', type: 'password', autocomplete: 'new-password' });
+  const here = await call('vault:list');
+  url.value = here.origin || '';
+  body.append(h('p', { className: 'muted' }, 'Пароли зашифрованы системой и не попадают в память, экспорт и AI. Подстановка только на том же сайте и после подтверждения.'),
+    h('button', { id: 'vault-capture', onclick: () => run(() => call('vault:capture'), 'Сохранено.') }, 'Сохранить с этой страницы'), msg, list,
+    h('h3', {}, 'Добавить вручную'), field('Сайт', url), field('Логин', user), field('Пароль', pass),
+    h('button', { id: 'vault-add', onclick: () => run(async () => {
+      await call('vault:add', { url: url.value.trim(), username: user.value, password: pass.value });
+      pass.value = '';
+    }, 'Сохранено.') }, 'Сохранить'));
+  await load();
+}
+
+async function downloadsPanel(body) {
+  const list = h('div', { id: 'downloadlist' });
+  const size = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} МБ` : `${Math.ceil(n / 1024)} КБ`);
+  const states = { progressing: 'загружается', completed: 'готово', cancelled: 'отменено', interrupted: 'прервано' };
+  const load = async () => {
+    const rows = await call('downloads:list');
+    list.replaceChildren(...(rows.length ? rows.map((d) => h('div', { className: 'card' }, h('b', {}, d.name),
+      h('div', { className: 'muted' }, `${states[d.state] || d.state}, ${size(d.received)}${d.total ? ' из ' + size(d.total) : ''}`),
+      d.saved && h('div', { className: 'row' }, h('button', { onclick: () => call('downloads:show', d.id) }, 'Показать в папке'))))
+      : [h('p', { className: 'muted' }, 'За этот запуск загрузок не было.')]));
+  };
+  downloadsPanel.reload = load;
+  body.append(h('p', { className: 'muted' }, 'Izden не открывает скачанные файлы сам. Проверяйте, откуда файл, прежде чем запускать.'), list);
+  await load();
+}
+
 const PANELS = {
+  passwords: ['Пароли', passwordsPanel], downloads: ['Загрузки', downloadsPanel],
   ai: ['AI-ассистент', aiPanel], memory: ['Память', memoryPanel], agents: ['Агенты', agentsPanel],
   shield: ['Shield', shieldPanel], settings: ['Настройки', settingsPanel],
 };
@@ -429,6 +484,7 @@ window.izden.on('focus-address', focusSearch);
 window.izden.on('open-panel', (name) => openPanel(name));
 window.izden.on('memory-query', (query) => openPanel('memory', query));
 window.izden.on('open-find', () => { $('findbox').hidden = false; $('find').focus(); });
+window.izden.on('downloads-changed', () => { if (panel === 'downloads') downloadsPanel.reload?.(); });
 window.izden.on('found', (r) => { $('findcount').textContent = `${r.n}/${r.total}`; });
 window.izden.on('agents-changed', () => {
   if (panel === 'agents') agentsPanel.reload?.();

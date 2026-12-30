@@ -188,3 +188,67 @@ test('политика организации усиливает настрой�
   assert.throws(() => policy.load(file));
   require('node:fs').unlinkSync(file);
 });
+
+test('компилятор контекста оставляет строки по вопросу и ничего не теряет без совпадений', () => {
+  const { compile } = require('../src/core/context');
+  const text = ['Меню сайта', 'Новости компании', 'Вакансии', 'Контакты', 'Цена лицензии 100 USD в год', 'О нас', 'Блог', 'Карьера'].join('\n');
+  const r = compile('какая цена лицензии', text);
+  assert.ok(r.text.includes('100 USD') && r.kept < r.total && !r.text.includes('Вакансии'));
+  assert.strictEqual(compile('перескажи', text).kept, 8);
+});
+
+test('живые решения: тревога только по делу, капсула, пересмотр', async () => {
+  const decisions = require('../src/core/decisions');
+  const store = new Store();
+  let body = 'Лицензия сервера стоит 100 USD\nСегодня солнечно';
+  const fake = async () => new Response(body, { headers: { 'content-type': 'text/plain' } });
+  const id = await decisions.create(store, { title: 'Выбор лицензии сервера', conclusion: 'Берём: лицензия дешёвая', urls: ['https://v.example/p'] }, fake);
+  const status = async () => { await decisions.check(store, id, fake); return decisions.list(store)[0].status; };
+  assert.strictEqual(await status(), 'ok');
+  body = 'Лицензия сервера стоит 100 USD\nСегодня дождь';
+  assert.strictEqual(await status(), 'minor');
+  body = 'Лицензия сервера стоит 250 USD\nСегодня дождь';
+  assert.strictEqual(await status(), 'review');
+  const c = decisions.capsule(store, id);
+  assert.ok(c.digest && c.sources[0].added.join().includes('250'));
+  decisions.reviewed(store, id);
+  assert.strictEqual(decisions.list(store)[0].status, 'ok');
+});
+
+// дымовая проверка на выдуманных данных: 30 документов, 20 решений, 15 изменений (8 по делу, 7 посторонних)
+test('живые решения на синтетике: находит затронутые и не тревожит зря', () => {
+  const { judge } = require('../src/core/decisions');
+  const names = 'альфа бета гамма дельта эпсилон дзета эта тета йота каппа лямбда мюон нюанс кси омикрон пион ро сигма тау упсилон фазан хинди цезий чага шафран щегол эрбий юпитер ясень омега'.split(' ');
+  const docs = names.map((n, i) => `Продукт ${n}: тариф ${100 + i} USD\nПоддержка продукта ${n} включена\nНовости портала`);
+  const found = [], expected = [...Array(8).keys()];
+  for (let i = 0; i < 20; i++) {
+    let after = docs[i];
+    if (i < 8) after = after.replace(`тариф ${100 + i}`, `тариф ${900 + i}`);
+    else if (i < 15) after += `\nРаспродажа футболок ${i}`;
+    if (judge({ title: `Продукт ${names[i]}`, conclusion: 'тариф подходит', assumptions: '' }, docs[i], after).status === 'review') found.push(i);
+  }
+  assert.deepStrictEqual(found, expected);
+});
+
+test('политика: системный файл нельзя подменить переменной окружения', () => {
+  const { locate } = require('../src/core/policy');
+  assert.strictEqual(locate({ PAXWAVE_POLICY: '/tmp/x' }, __filename), __filename);
+  assert.strictEqual(locate({ PAXWAVE_POLICY: '/tmp/x' }, '/nonexistent/p.json'), '/tmp/x');
+});
+
+test('экран контекста скрывает запрещённые слова, спецсимволы не ломают', () => {
+  const { redact } = require('../src/core/context');
+  const r = redact('Клиент Альфа-Банк (проект X+1). альфа-банк', ['Альфа-Банк', 'X+1'], 'скрыто');
+  assert.strictEqual(r.hits, 3);
+  assert.ok(!/альфа|X\+1/i.test(r.text));
+});
+
+test('машина времени: прежняя редакция видна и удаляется вместе со страницей', () => {
+  const store = new Store();
+  const put = (text) => store.remember({ url: 'https://v.example/a', title: 'a', text }).id;
+  put('цена 100');
+  const id = put('цена 200');
+  assert.deepStrictEqual([store.lastChange(id).removed, store.lastChange(id).added], [['цена 100'], ['цена 200']]);
+  store.forget(id);
+  assert.strictEqual(store.q('SELECT COUNT(*) AS n FROM versions').get().n, 0);
+});

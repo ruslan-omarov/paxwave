@@ -27,7 +27,7 @@ async function until(fn, label, ms = 15000) {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'paxwave-'));
-  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ language: 'ru', theme: process.env.THEME || 'light' }));
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ language: 'ru', memoryEnabled: true, theme: process.env.THEME || 'light' }));
   const root = path.join(__dirname, '..');
   const extra = process.getuid?.() === 0 ? ['--no-sandbox'] : [];
   const launch = () => _electron.launch({ args: [...extra, root], env: { PAXWAVE_SLEEP_MS: '4000',  ...process.env, PAXWAVE_USER_DATA: dir } });
@@ -226,6 +226,20 @@ async function until(fn, label, ms = 15000) {
   await ui.click('#saveskill');
   await until(async () => (await ui.locator('#skill').innerText()).includes('Выпиши все цены'), 'свой навык в списке');
   step('свой навык сохраняется');
+
+  await ui.click('nav [data-panel=decisions]');
+  await ui.fill('#dectitle', 'Цена HYCU');
+  await ui.fill('#decconclusion', 'Новая цена подходит');
+  await ui.fill('#decurls', base + '/two');
+  await ui.click('#decsave');
+  await until(async () => /Актуально/.test(await ui.locator('#declist').innerText()), 'решение сохранено');
+  pages['/two'] = pages['/two'].replace('HYCU', 'HYCU подорожала: 900');
+  await ui.click('#declist button.check');
+  await until(async () => /Пора пересмотреть/.test(await ui.locator('#declist').innerText()), 'изменение источника замечено');
+  await shot('13-decisions');
+  step('живое решение замечает изменение источника');
+  await call('tab:new', false);
+  await until(async () => /Цена HYCU/.test(await ui.locator('#attention').innerText().catch(() => '')), 'решение в блоке внимания');
 
   // чистая ссылка, два сайта рядом, сон фоновых вкладок
   await ui.click('#panelclose');

@@ -1,0 +1,6 @@
+{
+  "agents": [
+    { "name": "Релизы BrowserOS", "intervalMin": 1440, "urls": ["https://github.com/browseros-ai/BrowserOS/releases.atom"] },
+    { "name": "Релизы Electron", "intervalMin": 1440, "urls": ["https://github.com/electron/electron/releases.atom"] }
+  ]
+}

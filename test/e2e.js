@@ -13,7 +13,7 @@ const pages = {
   '/': `<title>GPU для банков</title><h1>GPU для банков Казахстана</h1><p>Контакт: sales@vendor.kz, ключ ${FAKE_KEY}</p><a href="/two">дальше</a>`,
   '/two': '<title>Вторая страница</title><p>Резервное копирование HYCU</p>',
   '/login': '<title>Вход</title><p>секретный кабинет</p><input type="password">',
-  '/evil': '<title><img src=x onerror=alert(1)></title><p>evil</p><script>document.title="<b>x</b>"; window.probe=typeof require+typeof process+typeof window.erkin</script>',
+  '/evil': '<title><img src=x onerror=alert(1)></title><p>evil</p><script>document.title="<b>x</b>"; window.probe=typeof require+typeof process+typeof window.paxwave</script>',
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(fn, label, ms = 15000) {
@@ -26,11 +26,11 @@ async function until(fn, label, ms = 15000) {
   const server = http.createServer((q, s) => { if (q.url === '/file') { s.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="report.txt"' }); return s.end('отчёт'); } s.writeHead(pages[q.url] ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' }); s.end(pages[q.url] || 'нет'); });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'erkin-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'paxwave-'));
   fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ language: 'ru', theme: process.env.THEME || 'light' }));
   const root = path.join(__dirname, '..');
   const extra = process.getuid?.() === 0 ? ['--no-sandbox'] : [];
-  const launch = () => _electron.launch({ args: [...extra, root], env: { ...process.env, ERKIN_USER_DATA: dir } });
+  const launch = () => _electron.launch({ args: [...extra, root], env: { PAXWAVE_SLEEP_MS: '4000',  ...process.env, PAXWAVE_USER_DATA: dir } });
   const shots = process.env.SHOTS;
   let app = await launch();
   let ui = await app.firstWindow();
@@ -38,7 +38,7 @@ async function until(fn, label, ms = 15000) {
   ui.on('pageerror', (e) => errors.push(e.message));
   ui.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await ui.waitForSelector('#address');
-  const call = (...a) => ui.evaluate((x) => window.erkin.call(...x), a);
+  const call = (...a) => ui.evaluate((x) => window.paxwave.call(...x), a);
   const go = async (v) => { await ui.fill('#address', v); await ui.press('#address', 'Enter'); };
   const shot = async (name) => {
     if (!shots) return;
@@ -191,15 +191,59 @@ async function until(fn, label, ms = 15000) {
   app = await launch();
   ui = await app.firstWindow();
   await ui.waitForSelector('#address');
-  st = await until(async () => { const s = await ui.evaluate(() => window.erkin.call('state')); return s.memory.pages >= 2 && s; }, 'перезапуск');
+  st = await until(async () => { const s = await ui.evaluate(() => window.paxwave.call('state')); return s.memory.pages >= 2 && s; }, 'перезапуск');
   assert.ok(st.tabs.every((t) => !t.private));
   assert.strictEqual(st.bookmarks.length, 1);
   assert.strictEqual(st.tabs.find((t) => t.id === st.activeId).url, activeUrl);
   step('после перезапуска вкладки, память и избранное на месте, приватная вкладка не восстановлена');
   const sleeping = st.tabs.find((t) => t.id !== st.activeId && t.url);
-  await ui.evaluate((id) => window.erkin.call('tab:select', id), sleeping.id);
+  await ui.evaluate((id) => window.paxwave.call('tab:select', id), sleeping.id);
   await until(() => app.evaluate(({ webContents }, url) => webContents.getAllWebContents().some((w) => w.getURL() === url), sleeping.url), 'фоновая вкладка загрузилась');
   step('восстановленная фоновая вкладка загружается при переключении');
+  // быстрые действия и инфографика
+  await ui.click('#panelclose').catch(() => {});
+  await call('tab:new', false);
+  await ui.waitForSelector('#insights .stat');
+  assert.ok(Number(await ui.locator('#insights .stat b').first().innerText()) >= 2);
+  assert.strictEqual(await ui.locator('#insights .bar').count(), 7);
+  await ui.locator('#insights .charts').scrollIntoViewIfNeeded();
+  await ui.waitForTimeout(900);
+  await shot('10-insights');
+  await ui.click('#palbtn');
+  await ui.fill('#palinput', 'gpu');
+  await until(async () => /GPU для банков/.test(await ui.locator('#pallist').innerText()), 'палитра находит страницу в памяти');
+  await shot('11-palette');
+  await ui.press('#palinput', 'Escape');
+  await until(() => ui.locator('#palette').isHidden(), 'палитра закрылась');
+  await ui.click('#palbtn');
+  await ui.fill('#palinput', 'Пароли');
+  await ui.press('#palinput', 'Enter');
+  await until(async () => (await ui.locator('#paneltitle').innerText()) === 'Пароли', 'действие из палитры');
+  step('инфографика и быстрые действия работают');
+
+  await ui.click('nav [data-panel=ai]');
+  await ui.fill('#question', 'Выпиши все цены со страницы');
+  await ui.click('#saveskill');
+  await until(async () => (await ui.locator('#skill').innerText()).includes('Выпиши все цены'), 'свой навык в списке');
+  step('свой навык сохраняется');
+
+  // чистая ссылка, два сайта рядом, сон фоновых вкладок
+  await ui.click('#panelclose');
+  await go(base + '/two?utm_source=ad&fbclid=1');
+  await until(async () => (await ui.inputValue('#address')) === base + '/two', 'метки слежки убраны из адреса');
+  const views = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].contentView.children.filter((v) => v.getVisible && v.getVisible() && v.getBounds().x >= 230).map((v) => v.getBounds().width));
+  await call('split');
+  await until(async () => (await views()).length === 2, 'две страницы рядом');
+  await shot('12-split');
+  await call('split');
+  await until(async () => (await views()).length === 1, 'обратно одна');
+  await until(() => ui.locator('.favicon.asleep').count(), 'фоновая вкладка уснула');
+  const sleeper = ui.locator('.tab:has(.favicon.asleep)').first();
+  const id = await sleeper.evaluate((el) => [...el.parentNode.children].indexOf(el));
+  await sleeper.click();
+  await until(async () => (await ui.locator('.tab').nth(id).locator('.favicon.asleep').count()) === 0, 'вкладка проснулась');
+  step('чистая ссылка, два сайта рядом и сон вкладок работают');
+
   await ui.click('nav [data-panel=settings]');
   await ui.waitForSelector('#language');
   for (const [code, word] of [['en', 'Settings'], ['kk', 'Баптаулар'], ['tr', 'Ayarlar'], ['es', 'Ajustes'], ['zh', '设置'], ['ru', 'Настройки']]) {

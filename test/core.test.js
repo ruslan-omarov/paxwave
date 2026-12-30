@@ -157,3 +157,34 @@ test('языки: во всех словарях одни и те же ключ�
     for (const k of Object.keys(en)) assert.strictEqual(marks(d[k]), marks(en[k]), `${f}: ${k}`);
   }
 });
+
+test('инфографика: семь дней, частые сайты', () => {
+  const s = new Store();
+  s.remember({ url: 'https://a.com/1', title: 'a', text: 'один' });
+  s.remember({ url: 'https://a.com/1', title: 'a', text: 'один' });
+  s.remember({ url: 'https://b.com/', title: 'b', text: 'два' });
+  const i = s.insights();
+  assert.strictEqual(i.days.length, 7);
+  assert.strictEqual(i.days[6].pages, 2);
+  assert.deepStrictEqual([i.top[0].domain, i.top[0].visits, i.changes], ['a.com', 2, 0]);
+});
+
+test('чистая ссылка: метки слежки убираются, остальное не меняется', () => {
+  assert.strictEqual(shield.stripTracking('https://a.com/p?id=5&utm_source=x&fbclid=1&q=a+b#top'), 'https://a.com/p?id=5&q=a+b#top');
+  assert.strictEqual(shield.stripTracking('https://a.com/p?q=%20x'), 'https://a.com/p?q=%20x');
+});
+
+test('политика организации усиливает настройки и не даёт испорченному файлу пройти молча', () => {
+  const policy = require('../src/core/policy');
+  const file = require('node:path').join(require('node:os').tmpdir(), `paxwave-policy-${process.pid}.json`);
+  const write = (v) => require('node:fs').writeFileSync(file, v);
+  assert.deepStrictEqual(policy.load(file + '.missing'), {});
+  write('{"aiEnabled":false,"excluded":["corp.kz"]}');
+  const s = policy.apply({ aiEnabled: true, excluded: ['egov.kz'] }, policy.load(file));
+  assert.deepStrictEqual([s.aiEnabled, s.excluded], [false, ['egov.kz', 'corp.kz']]);
+  write('{"aiEnabled":"no"}');
+  assert.throws(() => policy.load(file));
+  write('{');
+  assert.throws(() => policy.load(file));
+  require('node:fs').unlinkSync(file);
+});

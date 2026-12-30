@@ -1,6 +1,6 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
-const call = (...a) => window.erkin.call(...a);
+const call = (...a) => window.paxwave.call(...a);
 const isMac = navigator.platform.startsWith('Mac');
 document.documentElement.classList.toggle('mac', isMac);
 let state = { tabs: [] }, panel = null;
@@ -56,6 +56,9 @@ const commandList = () => [
 const drawCommands = () => $('commands').replaceChildren(h('tbody', {}, ...commandList().map(([c, arg, d]) => h('tr', {},
   h('td', {}, h('button', { onclick: () => { $('homesearch').value = c + ' '; $('homesearch').focus(); } }, c + arg)), h('td', {}, d)))));
 
+// «волна» из пикселей: общий знак ожидания
+const wave = (big) => h('span', { className: big ? 'wave big' : 'wave', 'aria-hidden': 'true' }, ...Array.from({ length: big ? 7 : 3 }, () => h('i')));
+
 // ---------- вкладки: узлы переиспользуются, чтобы не терять фокус и наведение ----------
 const tabNodes = new Map();
 function createTab(id) {
@@ -75,15 +78,18 @@ function createTab(id) {
     onclick: (e) => { e.stopPropagation(); call('tab:close', id); } }, icon('close')));
   return { el, fav, title, key: '' };
 }
+const asleepHint = () => t('tabs.asleep');
 function drawFavicon(node, t) {
   const safe = /^data:image\//.test(t.favicon || '') ? t.favicon : '';
   const host = hostOf(t.url);
-  const key = [t.loading, t.private, Boolean(t.error), safe, host].join('|');
+  const key = [t.loading, t.private, Boolean(t.error), safe, host, t.asleep].join('|');
   if (node.key === key) return;
   node.key = key;
   const letter = !t.loading && !t.error && !t.private && !safe && host;
   node.fav.className = `favicon ${letter ? 'letter' : 'plain'}`;
-  node.fav.replaceChildren(t.loading ? h('span', { className: 'spinner' }) : t.error ? icon('warn') : t.private ? icon('private')
+  node.fav.classList.toggle('asleep', Boolean(t.asleep));
+  node.el.title = t.asleep ? asleepHint() : '';
+  node.fav.replaceChildren(t.loading ? wave() : t.error ? icon('warn') : t.private ? icon('private')
     : safe ? h('img', { src: safe, alt: '' }) : host ? host[0] : icon('search'));
 }
 function renderTabs(s) {
@@ -158,6 +164,7 @@ function render(s) {
   $('memline').textContent = !s.memory.enabled ? t('memory.off')
     : s.memory.pages ? t('memory.line', { pages: s.memory.pages, sites: s.memory.domains })
       : t('memory.empty');
+  $('progress').hidden = !tab.loading;
   $('home').hidden = Boolean(tab.url);
   $('error').hidden = !tab.error;
   $('errortext').textContent = tab.error ? `${tab.url}: ${tab.error}` : '';
@@ -177,8 +184,10 @@ async function renderHome(s, tab, force = false) {
   if (key === homeKey && !force) return;
   homeKey = key;
   const my = ++homeSeq;
-  const [rows, { agents }] = await Promise.all([call('memory:search', '', 0), call('agents:list')]);
+  const [rows, { agents }, data] = await Promise.all([call('memory:search', '', 0), call('agents:list'), call('insights')]);
   if (my !== homeSeq) return;
+  drawStart(data, Boolean(tab.private));
+  drawInsights(data, Boolean(tab.private));
   $('trail').replaceChildren(...rows.slice(0, 5).map((r) => h('button', { className: 'step', title: r.url, onclick: () => call('address', r.url) },
     h('span', { className: 'title' }, r.title), h('span', { className: 'site' }, r.domain), h('time', {}, when(r.last_seen)))));
   const last = Math.max(0, ...agents.map((a) => a.last_run || 0));
@@ -187,6 +196,116 @@ async function renderHome(s, tab, force = false) {
     ? `${t('agents.line', { agents: agents.length, pages: urls })} ${last ? t('agents.lastcheck', { time: fmt(last) }) : t('agents.nochecks')}`
     : t('agents.none');
 }
+
+// ---------- инфографика и первые шаги ----------
+// объёмный наклон карточки вслед за курсором
+function tilt(el) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return el;
+  el.addEventListener('pointermove', (e) => {
+    const r = el.getBoundingClientRect(), x = (e.clientX - r.left) / r.width - .5, y = (e.clientY - r.top) / r.height - .5;
+    el.style.transform = `perspective(500px) rotateX(${(-y * 10).toFixed(1)}deg) rotateY(${(x * 12).toFixed(1)}deg) translateZ(6px)`;
+  });
+  el.addEventListener('pointerleave', () => { el.style.transform = ''; });
+  return el;
+}
+const stat = (n, label, open) => tilt(h('button', { className: 'stat', onclick: open }, h('b', {}, new Intl.NumberFormat(lang).format(n)), h('span', {}, label)));
+function sized(className, prop, share) {
+  const el = h('i', { className });
+  el.style[prop] = `${Math.round(share * 100)}%`; // через CSSOM: политика CSP запрещает атрибут style
+  return el;
+}
+function drawStart(data, hidden) {
+  const steps = [['start.page', data.pages > 0, () => $('homesearch').focus()], ['start.ai', data.hasAi, () => openPanel('settings')],
+    ['start.agent', data.hasAgent, () => openPanel('agents')]];
+  const done = steps.filter((s) => s[1]).length;
+  $('start').hidden = hidden || done === steps.length;
+  const bar = h('div', { className: 'meter' }, sized('fill', 'width', done / steps.length));
+  $('start').replaceChildren(h('h2', {}, t('start.title')), bar, ...steps.map(([key, ok, run], i) => h('button', { className: ok ? 'todo done' : 'todo', onclick: run },
+    h('span', { className: 'num' }, ok ? '✓' : String(i + 1)), h('span', {}, t(key)))));
+}
+function drawInsights(data, hidden) {
+  $('insights').hidden = hidden || !data.pages;
+  if ($('insights').hidden) return;
+  const max = Math.max(1, ...data.days.map((d) => d.pages));
+  const day = (ts) => new Date(ts).toLocaleDateString(lang, { weekday: 'short' });
+  const topMax = Math.max(1, ...data.top.map((d) => d.visits));
+  $('insights').replaceChildren(h('h2', {}, t('ins.title')),
+    h('div', { className: 'stats' }, stat(data.pages, t('ins.pages'), () => openPanel('memory')), stat(data.domains, t('ins.sites'), () => openPanel('memory')),
+      stat(data.blocked, t('ins.blocked'), () => openPanel('shield')), stat(data.changes, t('ins.changes'), () => openPanel('agents'))),
+    h('div', { className: 'charts' },
+      h('figure', {}, h('figcaption', {}, t('ins.chart')), h('div', { className: 'bars' }, ...data.days.map((d) => h('div', { className: 'bar', title: t('ins.day', { day: day(d.day), n: d.pages }) },
+        h('span', { className: 'value' }, d.pages ? String(d.pages) : ''), h('div', { className: 'track' }, sized('fill', 'height', d.pages / max)), h('small', {}, day(d.day)))))),
+      h('figure', {}, h('figcaption', {}, t('ins.top')), ...data.top.map((d) => h('button', { className: 'rank', onclick: () => openPanel('memory', d.domain) },
+        h('span', { className: 'title' }, d.domain), h('span', { className: 'value' }, String(d.visits)), h('div', { className: 'meter' }, sized('fill', 'width', d.visits / topMax)))))));
+}
+
+// ---------- всплывающее подтверждение действия ----------
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('show'), 2200);
+}
+
+// ---------- быстрые действия (⌘K): вкладки, панели, память и поиск из одного места ----------
+let palItems = [], palIndex = 0, palSeq = 0;
+const actions = () => [
+  [t('tabs.new'), () => call('tab:new', false)], [t('tabs.private'), () => call('tab:new', true)],
+  ...Object.entries(PANELS).map(([name, [title]]) => [t(title), () => openPanel(name)]),
+  [t('pal.split'), () => call('split')],
+  [t('pal.theme'), () => call('settings:set', { theme: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' })],
+];
+async function openPalette() {
+  if (!$('palette').hidden) return closePalette();
+  await call('overlay', true);
+  $('palette').hidden = false;
+  $('palinput').value = '';
+  $('palinput').focus();
+  await fillPalette();
+}
+async function closePalette() {
+  if ($('palette').hidden) return;
+  $('palette').hidden = true;
+  await call('overlay', false);
+}
+async function fillPalette() {
+  const q = $('palinput').value.trim(), low = q.toLowerCase(), my = ++palSeq;
+  const hit = (s) => String(s || '').toLowerCase().includes(low);
+  const found = q.length > 1 ? (await call('memory:search', q, 0)).slice(0, 5) : [];
+  if (my !== palSeq) return;
+  palItems = [
+    ...state.tabs.filter((x) => x.url && (hit(x.title) || hit(x.url))).slice(0, 5).map((x) => [x.title || x.url, t('pal.tab'), () => call('tab:select', x.id)]),
+    ...actions().filter(([label]) => hit(label)).map(([label, run]) => [label, t('pal.action'), run]),
+    ...found.map((r) => [r.title, t('pal.memory'), () => call('tab:open', r.url)]),
+    ...(q ? [[t('pal.web', { q }), '', () => call('address', '@search ' + q)], [t('pal.ask', { q }), '', () => openPanel('ai', { question: q, scope: 'memory' })]] : []),
+  ];
+  palIndex = 0;
+  $('pallist').replaceChildren(...palItems.map(([label, kind], i) => h('button', { className: 'option', role: 'option', tabIndex: -1, onclick: () => runPalette(i), onmousemove: () => markPalette(i) },
+    h('span', { className: 'title' }, label), h('small', {}, kind))));
+  markPalette(0);
+}
+function markPalette(i) {
+  if (!palItems.length) return;
+  palIndex = (i + palItems.length) % palItems.length;
+  [...$('pallist').children].forEach((el, n) => el.setAttribute('aria-selected', String(n === palIndex)));
+  $('pallist').children[palIndex].scrollIntoView({ block: 'nearest' });
+}
+async function runPalette(i) {
+  const item = palItems[i];
+  if (!item) return;
+  await closePalette();
+  await item[2]();
+}
+$('palinput').addEventListener('input', fillPalette);
+$('palinput').addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); markPalette(palIndex + (e.key === 'ArrowDown' ? 1 : -1)); }
+  if (e.key === 'Enter') { e.preventDefault(); runPalette(palIndex); }
+  if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closePalette(); }
+});
+$('palette').addEventListener('mousedown', (e) => { if (e.target === $('palette')) closePalette(); });
+$('palbtn').addEventListener('click', openPalette);
+$('palkey').textContent = isMac ? '⌘K' : 'Ctrl+K';
 
 function refreshHome() {
   const tab = state.tabs.find((t) => t.id === state.activeId);
@@ -197,7 +316,7 @@ async function openPanel(name, arg) {
   panel = name;
   $('panel').hidden = !name;
   document.body.classList.toggle('panel', Boolean(name));
-  document.querySelectorAll('nav button').forEach((b) => {
+  document.querySelectorAll('nav button[data-panel]').forEach((b) => {
     b.classList.toggle('active', b.dataset.panel === name);
     b.setAttribute('aria-pressed', String(b.dataset.panel === name));
   });
@@ -223,7 +342,7 @@ async function aiPanel(body, preset = {}) {
   const btn = h('button', { className: 'primary', title: isMac ? '⌘↩' : 'Ctrl+Enter' }, t('ai.ask'));
   const go = async () => {
     btn.disabled = true;
-    out.replaceChildren(h('p', { className: 'muted' }, t('ai.thinking')));
+    out.replaceChildren(h('div', { className: 'loader', role: 'status' }, wave(true), h('p', { className: 'muted' }, t('ai.thinking'))));
     try {
       const r = await call('ai:ask', { question: q.value, scope: scope.value });
       const masked = Object.entries(r.masked).map(([k, v]) => `${k}: ${v}`).join(', ');
@@ -250,13 +369,22 @@ async function aiPanel(body, preset = {}) {
       h('div', { className: 'card' }, h('pre', {}, `${p.system}\n\n${p.prompt}`)));
     } catch (e) { out.replaceChildren(h('div', { className: 'card' }, errorText(e))); }
   } }, t('ai.peek'));
+  const keep = h('button', { id: 'saveskill', onclick: async () => {
+    if (!q.value.trim()) return q.focus();
+    const id = await call('skills:save', { prompt: q.value, scope: scope.value });
+    const all = await call('skills');
+    list.push(...all.filter((s) => s.id === id));
+    skill.append(h('option', { value: id }, all.find((s) => s.id === id).title));
+    skill.value = id;
+    toast(t('skill.saved'));
+  } }, t('skill.save'));
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !btn.disabled) { e.preventDefault(); go(); } });
   const isPrivate = state.tabs.find((t) => t.id === state.activeId)?.private;
   const model = cfg.models[cfg.provider];
   body.append(h('p', { className: 'muted' }, isPrivate ? t('ai.private')
     : model ? t('ai.model', { name: `${cfg.providers[cfg.provider].label} ${model}` }) : t('ai.nomodel') + ' ',
   !isPrivate && !model && h('button', { className: 'linkbtn', onclick: () => openPanel('settings') }, t('open.settings'))),
-  field(t('ai.skill'), skill), field(t('ai.where'), scope), field(t('ai.question'), q), h('div', { className: 'row' }, btn, peek), out);
+  field(t('ai.skill'), skill), field(t('ai.where'), scope), field(t('ai.question'), q), h('div', { className: 'row' }, btn, peek, keep), out);
   if (!preset.question) q.focus();
   if (preset.question) go();
 }
@@ -274,7 +402,7 @@ async function memoryPanel(body, query = '') {
       link(r.url, r.title),
       h('div', { className: 'muted' }, `${t('memory.meta', { domain: r.domain, visits: r.visits, date: fmt(r.first_seen) })}${r.changes ? t('memory.changed', { n: r.changes }) : ''}`),
       h('div', { className: 'snippet' }, r.snippet),
-      h('div', { className: 'row' }, h('button', { onclick: async () => { await call('memory:forget', r.id); load(); } }, t('forget')),
+      h('div', { className: 'row' }, h('button', { onclick: async () => { await call('memory:forget', r.id); toast(t('toast.forgot')); load(); } }, t('forget')),
         h('button', { title: t('proof.title'), onclick: () => call('memory:proof', r.id) }, t('proof'))))) : [h('p', { className: 'muted' }, input.value.trim() ? t('memory.nothing') : t('memory.will'))]));
   };
   input.addEventListener('input', load);
@@ -375,6 +503,7 @@ async function settingsPanel(body) {
   const theme = h('select', { id: 'theme', onchange: (e) => call('settings:set', { theme: e.target.value }) },
     ...['system', 'light', 'dark'].map((v) => h('option', { value: v }, t('theme.' + v))));
   theme.value = cfg.theme;
+  if (cfg.managed.length) body.append(h('p', { className: 'card' }, t('policy.managed')));
   body.append(h('h3', {}, t('settings.look')), field(t('settings.language'), language), field(t('settings.theme'), theme), h('h3', {}, t('settings.model')), field(t('settings.provider'), provider), field(t('settings.key'), key), field(t('settings.modelfield'), model), options, h('div', { className: 'row' },
     h('button', { onclick: async () => {
       const mode = await call('settings:key', provider.value, key.value);
@@ -468,10 +597,14 @@ $('errorretry').addEventListener('click', () => call('nav', 'reload'));
 $('memcard').addEventListener('click', () => openPanel('memory'));
 $('agentcard').addEventListener('click', () => openPanel('agents'));
 $('panel').addEventListener('keydown', (e) => { if (e.key === 'Escape') openPanel(null); });
-$('star').addEventListener('click', () => call('bookmark'));
+$('star').addEventListener('click', async () => {
+  const added = $('star').getAttribute('aria-pressed') !== 'true';
+  await call('bookmark');
+  toast(t(added ? 'toast.bookmarked' : 'toast.unbookmarked'));
+});
 $('aibtn').addEventListener('click', () => openPanel(panel === 'ai' ? null : 'ai'));
 $('panelclose').addEventListener('click', () => openPanel(null));
-document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => openPanel(panel === b.dataset.panel ? null : b.dataset.panel)));
+document.querySelectorAll('nav button[data-panel]').forEach((b) => b.addEventListener('click', () => openPanel(panel === b.dataset.panel ? null : b.dataset.panel)));
 
 const closeFind = () => { $('findbox').hidden = true; $('find').value = ''; $('findcount').textContent = ''; call('find', ''); };
 $('findclose').addEventListener('click', closeFind);
@@ -480,16 +613,18 @@ $('find').addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeFind();
 });
 
-window.erkin.on('state', (s) => { if (languageList.length) render(s); });
+window.paxwave.on('state', (s) => { if (languageList.length) render(s); });
 // на новой вкладке фокус получает большое поле, на открытой странице — адресная строка
 const focusSearch = () => { const el = $('home').hidden ? $('address') : $('homesearch'); el.focus(); el.select(); };
-window.erkin.on('focus-address', focusSearch);
-window.erkin.on('open-panel', (name) => openPanel(name));
-window.erkin.on('memory-query', (query) => openPanel('memory', query));
-window.erkin.on('open-find', () => { $('findbox').hidden = false; $('find').focus(); });
-window.erkin.on('downloads-changed', () => { if (panel === 'downloads') downloadsPanel.reload?.(); });
-window.erkin.on('found', (r) => { $('findcount').textContent = `${r.n}/${r.total}`; });
-window.erkin.on('agents-changed', () => {
+window.paxwave.on('focus-address', focusSearch);
+window.paxwave.on('open-palette', openPalette);
+window.paxwave.on('toast', (key) => toast(t(key)));
+window.paxwave.on('open-panel', (name) => openPanel(name));
+window.paxwave.on('memory-query', (query) => openPanel('memory', query));
+window.paxwave.on('open-find', () => { $('findbox').hidden = false; $('find').focus(); });
+window.paxwave.on('downloads-changed', () => { if (panel === 'downloads') downloadsPanel.reload?.(); });
+window.paxwave.on('found', (r) => { $('findcount').textContent = `${r.n}/${r.total}`; });
+window.paxwave.on('agents-changed', () => {
   if (panel === 'agents') agentsPanel.reload?.();
   refreshHome();
 });

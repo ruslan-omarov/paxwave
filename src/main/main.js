@@ -8,6 +8,9 @@ const ai = require('../core/ai');
 const commands = require('../core/commands');
 const shield = require('../core/shield');
 const policies = require('../core/policy');
+const decisions = require('../core/decisions');
+const { compile, redact } = require('../core/context');
+const { mask } = require('../core/pii');
 const skills = require('../core/skills');
 const i18n = require('../core/i18n');
 const { t } = i18n;
@@ -32,7 +35,7 @@ let nextDownload = 1;
 let blocked = 0;
 
 const DEFAULTS = {
-  searchEngine: 'duckduckgo', searxngUrl: '', memoryEnabled: true, retentionDays: 365,
+  searchEngine: 'duckduckgo', searxngUrl: '', memoryEnabled: false, sensitiveLocal: true, blockedTerms: [], retentionDays: 365,
   excluded: shield.DEFAULT_EXCLUDED, blockTrackers: true, httpsOnly: true,
   provider: 'anthropic', models: {}, language: 'auto', theme: 'system', aiEnabled: true, permissions: {}, keys: {}, session: [], activeIndex: 0,
 };
@@ -403,7 +406,18 @@ async function runOne(agent) {
   }
 }
 
+async function checkDecision(d) {
+  await decisions.check(store, d.id);
+  const now = decisions.list(store).find((x) => x.id === d.id);
+  if (now?.status === 'review' && d.status !== 'review' && Notification.isSupported()) {
+    new Notification({ title: 'Paxwave', body: t('dec.notify', { title: d.title }) }).show();
+  }
+  send('agents-changed');
+}
+
 async function tick() {
+  // источники решений проверяются раз в сутки
+  for (const d of decisions.list(store).filter((x) => Date.now() - x.checked > 86400000)) await checkDecision(d).catch((e) => console.error('decision', e.message));
   for (const a of agents.dueAgents(store)) await runOne(a).catch((e) => console.error('agent', e.message));
 }
 
@@ -432,7 +446,7 @@ function activePage() {
   return tab.view.webContents;
 }
 
-async function gather({ question, scope }) {
+async function gather({ question, scope, compact }) {
   requireAi();
   const q = String(question || '').trim();
   if (!q) throw new Error(t('need.question'));
@@ -454,15 +468,31 @@ async function gather({ question, scope }) {
     sources = (await Promise.all(open.map((t) => pageSource(t, !ai.PROVIDERS[provider]?.local)))).filter(Boolean);
     if (!sources.length) throw new Error(t('ai.notabs'));
   }
-  return { q, provider, sources };
+  let kept = null;
+  if (compact) {
+    const parts = sources.map((s) => ({ ...s, ...compile(q, s.text) }));
+    kept = { kept: parts.reduce((n, s) => n + s.kept, 0), total: parts.reduce((n, s) => n + s.total, 0) };
+    sources = parts;
+  }
+  // маршрутизатор: если маскирование что-то нашло, а локальная модель настроена, в облако не отправляем
+  let routed = false;
+  if (settings.sensitiveLocal && settings.models.ollama && !ai.PROVIDERS[provider]?.local
+    && Object.keys(mask([q, ...sources.map((s) => s.text)].join('\n')).counts).length) { provider = 'ollama'; routed = true; }
+  let question_ = q, blocked_ = 0;
+  if (!ai.PROVIDERS[provider]?.local && settings.blockedTerms.length) {
+    const clean = (text) => { const r = redact(text, settings.blockedTerms, t('fw.hidden')); blocked_ += r.hits; return r.text; };
+    question_ = clean(q);
+    sources = sources.map((s) => ({ ...s, text: clean(s.text), url: clean(s.url) }));
+  }
+  return { q: question_, provider, sources, kept, routed, redacted: blocked_ };
 }
 
 async function askAi(req) {
   const { scope } = req;
-  const { q, provider, sources } = await gather(req);
+  const { q, provider, sources, kept, routed } = await gather(req);
   const res = await ai.ask({ provider, key: getKey(provider), model: settings.models[provider], question: q, sources });
   store.log('ai', 'request', `${provider} ${settings.models[provider]} scope=${scope} chars=${res.chars} masked=${JSON.stringify(res.masked)}`);
-  return { answer: res.answer, masked: res.masked, sources: sources.map((s) => s.url), provider };
+  return { answer: res.answer, masked: res.masked, sources: sources.map((s) => s.url), provider, kept, routed };
 }
 
 function handle(channel, fn) {
@@ -503,7 +533,7 @@ function registerIpc() {
   handle('panel', (open) => { panelOpen = Boolean(open); update(); });
   handle('overlay', (open) => { overlayOpen = Boolean(open); layout(); });
   handle('insights', () => ({
-    ...store.insights(), ...store.stats(), blocked,
+    ...store.insights(), ...store.stats(), blocked, attention: decisions.list(store).filter((d) => d.status === 'review').map((d) => d.title).slice(0, 5), memoryEnabled: settings.memoryEnabled,
     hasAi: Object.keys(settings.keys).length > 0 || Object.keys(sessionKeys).length > 0 || Boolean(settings.models[settings.provider]),
     hasAgent: agents.listAgents(store).length > 0,
   }));
@@ -511,6 +541,7 @@ function registerIpc() {
   handle('bookmark', () => { const t = active(); if (t?.url) store.toggleBookmark(t.url, t.title); update(); });
 
   handle('memory:search', (q, sinceDays) => store.search(String(q || ''), { sinceDays: Number(sinceDays) || 0 }));
+  handle('memory:change', (id) => store.lastChange(Number(id)));
   handle('memory:forget', (id) => { store.forget(Number(id)); update(); });
   handle('memory:forgetAll', async () => {
     const { response } = await dialog.showMessageBox(win, { type: 'warning', buttons: [t('cancel'), t('delete.all')], defaultId: 0, cancelId: 0, message: t('mem.confirm'), detail: t('irreversible') });
@@ -522,6 +553,20 @@ function registerIpc() {
     if (!filePath) return false;
     fs.writeFileSync(filePath, JSON.stringify(store.exportAll(), null, 2), { mode: 0o600 });
     store.log('user', 'memory.export'); return true;
+  });
+
+  handle('decisions:list', () => decisions.list(store));
+  handle('decisions:create', (spec) => decisions.create(store, spec || {}));
+  handle('decisions:check', (id) => { const d = decisions.list(store).find((x) => x.id === Number(id)); if (d) return checkDecision(d); });
+  handle('decisions:reviewed', (id) => decisions.reviewed(store, Number(id)));
+  handle('decisions:delete', (id) => decisions.remove(store, Number(id)));
+  handle('decisions:export', async (id) => {
+    const data = decisions.capsule(store, Number(id));
+    if (!data) return false;
+    const { filePath } = await dialog.showSaveDialog(win, { defaultPath: 'decision.paxcapsule.json' });
+    if (!filePath) return false;
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), { mode: 0o600 });
+    store.log('user', 'decision.export', data.title); return true;
   });
 
   handle('agents:list', () => ({
@@ -538,7 +583,7 @@ function registerIpc() {
   });
   handle('settings:set', (patch) => {
     const look = [settings.language, settings.theme].join();
-    const allowed = ['language', 'theme', 'searchEngine', 'searxngUrl', 'memoryEnabled', 'retentionDays', 'excluded', 'blockTrackers', 'httpsOnly', 'provider', 'models', 'aiEnabled'];
+    const allowed = ['blockedTerms', 'sensitiveLocal', 'language', 'theme', 'searchEngine', 'searxngUrl', 'memoryEnabled', 'retentionDays', 'excluded', 'blockTrackers', 'httpsOnly', 'provider', 'models', 'aiEnabled'];
     for (const k of allowed) if (k in patch) settings[k] = patch[k];
     policies.apply(settings, policy);
     saveSettings();
@@ -608,9 +653,9 @@ function registerIpc() {
   handle('permissions:reset', (origin) => { delete settings.permissions[origin]; saveSettings(); store.log('user', 'permission.reset', shield.hostOf(origin)); });
   handle('ai:ask', (req) => askAi(req));
   handle('ai:preview', async (req) => {
-    const { q, provider, sources } = await gather(req);
+    const { q, provider, sources, kept, routed, redacted } = await gather(req);
     const p = ai.prepare(provider, q, sources);
-    return { system: ai.SYSTEM, prompt: p.prompt, masked: p.counts, local: p.local, provider };
+    return { system: ai.SYSTEM, prompt: p.prompt, masked: redacted ? { ...p.counts, [t('fw.hidden')]: redacted } : p.counts, local: p.local, provider, kept, routed };
   });
   handle('skills', () => skills.load(file('skills')));
   handle('skills:save', (spec) => skills.save(file('skills'), spec || {}));
@@ -690,7 +735,7 @@ app.whenReady().then(() => {
   fs.mkdirSync(app.getPath('userData'), { recursive: true });
   settings = loadSettings();
   // испорченная политика не должна молча снимать защиту: не запускаемся
-  try { policy = policies.load(process.env.PAXWAVE_POLICY || undefined); } catch (e) { dialog.showErrorBox('Paxwave', e.message); return app.exit(1); }
+  try { policy = policies.load(); } catch (e) { dialog.showErrorBox('Paxwave', e.message); return app.exit(1); }
   policies.apply(settings, policy);
   applyLook();
   store = new Store(file('paxwave.db'));

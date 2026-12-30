@@ -54,4 +54,15 @@ function cleanUrl(url) {
   } catch { return ''; }
 }
 
-module.exports = { DEFAULT_EXCLUDED, TRACKERS, hostOf, matchesDomain, isWebUrl, isExcludedFromMemory, isTracker, cleanUrl };
+// Похожие буквы из разных алфавитов в адресе: частый приём подделки сайтов
+function lookalike(url) {
+  const host = require('node:url').domainToUnicode(hostOf(url));
+  if (!host) return null;
+  const labels = host.split('.');
+  const mixed = labels.some((l) => /\p{Script=Latin}/u.test(l) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(l));
+  // целиком кириллическое имя из «латиноподобных» букв в латинской зоне
+  const disguised = /^[a-z]+$/.test(labels.at(-1)) && labels.slice(0, -1).some((l) => /^[аеорсухіјѕԁԛԝ-]+$/u.test(l));
+  return mixed || disguised ? host : null;
+}
+
+module.exports = { lookalike, DEFAULT_EXCLUDED, TRACKERS, hostOf, matchesDomain, isWebUrl, isExcludedFromMemory, isTracker, cleanUrl };

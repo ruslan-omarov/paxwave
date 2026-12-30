@@ -72,17 +72,24 @@ function buildPrompt(question, sources) {
   return [...blocks, `Вопрос: ${question}`].join('\n\n');
 }
 
+// Ровно то, что уйдёт в модель. Используется и для отправки, и для предпросмотра.
+function prepare(provider, question, sources = []) {
+  const info = PROVIDERS[provider];
+  if (!info) throw new Error('Выберите провайдера в настройках');
+  const text = buildPrompt(question, sources);
+  if (info.local) return { prompt: text, map: new Map(), counts: {}, local: true };
+  const m = mask(text, ALL);
+  return { prompt: m.text, map: m.map, counts: m.counts, local: false };
+}
+
 async function ask({ provider, key, model, question, sources = [] }, fetchImpl = fetch) {
   const info = PROVIDERS[provider];
   if (!info) throw new Error('Выберите провайдера в настройках');
   if (!model) throw new Error('Выберите модель в настройках');
   if (!info.local && !key) throw new Error('Добавьте API-ключ в настройках');
-  let prompt = buildPrompt(question, sources);
-  let map = new Map();
-  let counts = {};
-  if (!info.local) ({ text: prompt, map, counts } = mask(prompt, ALL));
+  const { prompt, map, counts } = prepare(provider, question, sources);
   const answer = await send(provider, { key, model, system: SYSTEM, prompt }, fetchImpl);
   return { answer: unmask(answer, map), masked: counts, chars: prompt.length };
 }
 
-module.exports = { PROVIDERS, listModels, ask, buildPrompt };
+module.exports = { PROVIDERS, SYSTEM, listModels, ask, prepare, buildPrompt };

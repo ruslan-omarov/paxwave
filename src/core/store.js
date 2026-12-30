@@ -3,6 +3,7 @@
 const { DatabaseSync } = require('node:sqlite');
 const crypto = require('node:crypto');
 const { mask, ALWAYS } = require('./pii');
+const chain = require('./chain');
 const { cleanUrl, hostOf, isExcludedFromMemory } = require('./shield');
 
 const STOP = new Set(('и в во на по про для что где как какие какой я мне мой это я_видел видел искал изучал ' +
@@ -34,7 +35,9 @@ class Store {
       CREATE TABLE IF NOT EXISTS snapshots(agent_id INTEGER, url TEXT, hash TEXT, text TEXT, PRIMARY KEY(agent_id, url));
       CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, agent_id INTEGER, ts INTEGER, url TEXT,
         status TEXT, added TEXT, removed TEXT);
-      CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts INTEGER, actor TEXT, action TEXT, detail TEXT);
+      CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts INTEGER, actor TEXT, action TEXT, detail TEXT, seq INTEGER);
+      CREATE TABLE IF NOT EXISTS chain(seq INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, data_hash TEXT, prev TEXT, hash TEXT);
+      CREATE TABLE IF NOT EXISTS proofs(seq INTEGER PRIMARY KEY, page_id INTEGER, content_hash TEXT, salt TEXT);
     `);
   }
 
@@ -60,6 +63,12 @@ class Store {
         .run(clean, hostOf(clean), head, body, hash, now, now).lastInsertRowid;
     }
     this.q('INSERT INTO pages_fts(rowid, title, text, url) VALUES(?,?,?,?)').run(id, head, body, clean);
+    if (!old || old.hash !== hash) {
+      // в цепочку попадает только отпечаток с солью: после «Забыть» по нему нельзя восстановить, что вы читали
+      const salt = crypto.randomBytes(16).toString('hex');
+      const link = this.append('page', chain.pageData(salt, clean, hash), now);
+      this.q('INSERT INTO proofs(seq, page_id, content_hash, salt) VALUES(?,?,?,?)').run(link.seq, id, hash, salt);
+    }
     return { saved: true, id: Number(id) };
   }
 
@@ -82,6 +91,7 @@ class Store {
   forget(id) {
     this.q('DELETE FROM pages_fts WHERE rowid=?').run(id);
     this.q('DELETE FROM pages WHERE id=?').run(id);
+    this.q('DELETE FROM proofs WHERE page_id=?').run(id);
   }
 
   forgetDomain(domain) {
@@ -90,7 +100,7 @@ class Store {
     return ids.length;
   }
 
-  forgetAll() { this.db.exec('DELETE FROM pages_fts; DELETE FROM pages; VACUUM;'); }
+  forgetAll() { this.db.exec('DELETE FROM pages_fts; DELETE FROM pages; DELETE FROM proofs; VACUUM;'); }
 
   prune(days, now = Date.now()) {
     if (!days) return 0;
@@ -124,8 +134,46 @@ class Store {
 
   // ---------- журнал ----------
   log(actor, action, detail = '') {
-    this.q('INSERT INTO audit(ts, actor, action, detail) VALUES(?,?,?,?)')
-      .run(Date.now(), actor, action, mask(String(detail)).text.slice(0, 500));
+    const row = [Date.now(), actor, action, mask(String(detail)).text.slice(0, 500)];
+    const link = this.append('audit', chain.auditData(...row), row[0]);
+    this.q('INSERT INTO audit(ts, actor, action, detail, seq) VALUES(?,?,?,?,?)').run(...row, link.seq);
+  }
+
+  // ---------- цепочка хешей ----------
+  append(kind, dataHash, ts) {
+    const last = this.q('SELECT seq, hash FROM chain ORDER BY seq DESC LIMIT 1').get();
+    const link = { seq: last ? last.seq + 1 : 1, ts, kind, dataHash, prev: last ? last.hash : chain.GENESIS };
+    link.hash = chain.linkHash(link);
+    this.q('INSERT INTO chain(seq, ts, kind, data_hash, prev, hash) VALUES(?,?,?,?,?,?)')
+      .run(link.seq, ts, kind, dataHash, link.prev, link.hash);
+    return link;
+  }
+
+  verifyChain() {
+    let prev = chain.GENESIS, count = 0;
+    const audit = this.q('SELECT ts, actor, action, detail FROM audit WHERE seq=?');
+    for (const r of this.q('SELECT * FROM chain ORDER BY seq').iterate()) {
+      const link = { seq: r.seq, ts: r.ts, kind: r.kind, dataHash: r.data_hash, prev: r.prev };
+      if (r.seq !== count + 1 || r.prev !== prev || chain.linkHash(link) !== r.hash) return { ok: false, brokenAt: count + 1, count };
+      if (r.kind === 'audit') {
+        const a = audit.get(r.seq);
+        if (!a || chain.auditData(a.ts, a.actor, a.action, a.detail) !== r.data_hash) return { ok: false, brokenAt: r.seq, count };
+      }
+      prev = r.hash;
+      count++;
+    }
+    const extra = this.q('SELECT COUNT(*) AS n FROM audit WHERE seq IS NULL OR seq NOT IN (SELECT seq FROM chain)').get().n;
+    return extra ? { ok: false, brokenAt: count + 1, count } : { ok: true, count, head: prev };
+  }
+
+  proof(pageId) {
+    const page = this.q('SELECT url, title, text, hash FROM pages WHERE id=?').get(pageId);
+    const p = page && this.q('SELECT * FROM proofs WHERE page_id=? ORDER BY seq DESC LIMIT 1').get(pageId);
+    if (!p) return null;
+    const r = this.q('SELECT * FROM chain WHERE seq=?').get(p.seq);
+    return { format: 'izden-proof', version: 1, url: page.url, title: page.title, text: page.text, contentHash: p.content_hash,
+      salt: p.salt, seq: r.seq, ts: r.ts, savedAt: new Date(r.ts).toISOString(), prev: r.prev, hash: r.hash, chainHead: this.verifyChain().head || null,
+      note: 'Подтверждает целостность записи в локальной цепочке. Для доказательства третьей стороне chainHead нужно заранее передать независимому получателю.' };
   }
 
   auditLog(limit = 100) { return this.q('SELECT ts, actor, action, detail FROM audit ORDER BY id DESC LIMIT ?').all(limit); }

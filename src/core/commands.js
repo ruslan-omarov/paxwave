@@ -32,6 +32,7 @@ function parse(input, settings) {
       case 'search': return arg ? { type: 'navigate', url: searchUrl(arg, settings) } : { type: 'none' };
       case 'memory': return { type: 'memory', query: arg };
       case 'ask': return { type: 'ask', question: arg, scope: 'page' };
+      case 'tabs': return { type: 'ask', question: arg, scope: 'tabs' };
       case 'research': return { type: 'ask', question: arg, scope: 'memory' };
       case 'agent': return { type: 'agents' };
       case 'monitor': return { type: 'monitor', url: toUrl(arg) };

@@ -76,5 +76,9 @@
       "category": "Network",
       "artifactName": "Izden-${version}-linux-${arch}.${ext}"
     }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ruslan-omarov/izden.git"
   }
 }

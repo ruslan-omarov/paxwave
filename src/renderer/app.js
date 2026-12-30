@@ -187,6 +187,9 @@ async function renderHome(s, tab, force = false) {
   const [rows, { agents }, data] = await Promise.all([call('memory:search', '', 0), call('agents:list'), call('insights')]);
   if (my !== homeSeq) return;
   drawStart(data, Boolean(tab.private));
+  $('attention').hidden = Boolean(tab.private) || !data.attention.length;
+  $('attention').replaceChildren(h('h2', {}, t('attention.title')), ...data.attention.map((title) => h('button', { className: 'todo', onclick: () => openPanel('decisions') },
+    h('span', { className: 'num' }, '!'), h('span', {}, title))));
   drawInsights(data, Boolean(tab.private));
   $('trail').replaceChildren(...rows.slice(0, 5).map((r) => h('button', { className: 'step', title: r.url, onclick: () => call('address', r.url) },
     h('span', { className: 'title' }, r.title), h('span', { className: 'site' }, r.domain), h('time', {}, when(r.last_seen)))));
@@ -215,7 +218,8 @@ function sized(className, prop, share) {
   return el;
 }
 function drawStart(data, hidden) {
-  const steps = [['start.page', data.pages > 0, () => $('homesearch').focus()], ['start.ai', data.hasAi, () => openPanel('settings')],
+  const enable = async () => { await call('settings:set', { memoryEnabled: true }); await call('tab:new', false); };
+  const steps = [[data.memoryEnabled ? 'start.page' : 'start.memory', data.memoryEnabled && data.pages > 0, data.memoryEnabled ? () => $('homesearch').focus() : enable], ['start.ai', data.hasAi, () => openPanel('settings')],
     ['start.agent', data.hasAgent, () => openPanel('agents')]];
   const done = steps.filter((s) => s[1]).length;
   $('start').hidden = hidden || done === steps.length;
@@ -339,14 +343,17 @@ async function aiPanel(body, preset = {}) {
     h('option', { value: 'tabs' }, t('ai.scope.tabs')), h('option', { value: 'memory' }, t('ai.scope.memory')), h('option', { value: 'none' }, t('ai.scope.none')));
   scope.value = preset.scope || 'page';
   const out = h('div', { id: 'answer' });
+  const compact = h('input', { type: 'checkbox', id: 'compact' });
   const btn = h('button', { className: 'primary', title: isMac ? '⌘↩' : 'Ctrl+Enter' }, t('ai.ask'));
   const go = async () => {
     btn.disabled = true;
     out.replaceChildren(h('div', { className: 'loader', role: 'status' }, wave(true), h('p', { className: 'muted' }, t('ai.thinking'))));
     try {
-      const r = await call('ai:ask', { question: q.value, scope: scope.value });
+      const r = await call('ai:ask', { question: q.value, scope: scope.value, compact: compact.checked });
       const masked = Object.entries(r.masked).map(([k, v]) => `${k}: ${v}`).join(', ');
       out.replaceChildren(h('div', { className: 'card' }, h('pre', {}, r.answer)),
+        ...(r.routed ? [h('p', { className: 'muted' }, t('ai.routed'))] : []),
+        ...(r.kept ? [h('p', { className: 'muted' }, t('ai.compacted', r.kept))] : []),
         ...(masked ? [h('p', { className: 'muted' }, t('ai.masked', { list: masked }))] : []),
         ...r.sources.map((u, i) => h('div', { className: 'card' }, link(u, `[${i + 1}] ${u}`))));
     } catch (e) { out.replaceChildren(h('div', { className: 'card' }, errorText(e))); }
@@ -362,9 +369,11 @@ async function aiPanel(body, preset = {}) {
   // «стекло данных»: показываем ровно то, что получит модель
   const peek = h('button', { id: 'peek', onclick: async () => {
     try {
-      const p = await call('ai:preview', { question: q.value, scope: scope.value });
+      const p = await call('ai:preview', { question: q.value, scope: scope.value, compact: compact.checked });
       const hidden = Object.entries(p.masked).map(([k, v]) => `${k}: ${v}`).join(', ');
-      out.replaceChildren(h('p', { className: 'muted' }, p.local ? t('ai.local.note')
+      out.replaceChildren(...(p.routed ? [h('p', { className: 'muted' }, t('ai.routed'))] : []),
+        ...(p.kept ? [h('p', { className: 'muted' }, t('ai.compacted', p.kept))] : []),
+        h('p', { className: 'muted' }, p.local ? t('ai.local.note')
         : t('ai.cloud.note', { provider: cfg.providers[p.provider].label, hidden: hidden || t('nothing') })),
       h('div', { className: 'card' }, h('pre', {}, `${p.system}\n\n${p.prompt}`)));
     } catch (e) { out.replaceChildren(h('div', { className: 'card' }, errorText(e))); }
@@ -384,7 +393,7 @@ async function aiPanel(body, preset = {}) {
   body.append(h('p', { className: 'muted' }, isPrivate ? t('ai.private')
     : model ? t('ai.model', { name: `${cfg.providers[cfg.provider].label} ${model}` }) : t('ai.nomodel') + ' ',
   !isPrivate && !model && h('button', { className: 'linkbtn', onclick: () => openPanel('settings') }, t('open.settings'))),
-  field(t('ai.skill'), skill), field(t('ai.where'), scope), field(t('ai.question'), q), h('div', { className: 'row' }, btn, peek, keep), out);
+  field(t('ai.skill'), skill), field(t('ai.where'), scope), field(t('ai.question'), q), h('label', { className: 'check' }, compact, t('ai.compact')), h('div', { className: 'row' }, btn, peek, keep), out);
   if (!preset.question) q.focus();
   if (preset.question) go();
 }
@@ -402,7 +411,11 @@ async function memoryPanel(body, query = '') {
       link(r.url, r.title),
       h('div', { className: 'muted' }, `${t('memory.meta', { domain: r.domain, visits: r.visits, date: fmt(r.first_seen) })}${r.changes ? t('memory.changed', { n: r.changes }) : ''}`),
       h('div', { className: 'snippet' }, r.snippet),
-      h('div', { className: 'row' }, h('button', { onclick: async () => { await call('memory:forget', r.id); toast(t('toast.forgot')); load(); } }, t('forget')),
+      h('div', { className: 'row' }, r.changes > 0 && h('button', { onclick: async (e) => {
+        const card = e.target.closest('.card'), diff = await call('memory:change', r.id);
+        if (!diff || card.querySelector('.diff')) return;
+        card.append(...diff.removed.map((l) => h('div', { className: 'diff removed' }, '− ' + l)), ...diff.added.map((l) => h('div', { className: 'diff added' }, '+ ' + l)));
+      } }, t('mem.diff')), h('button', { onclick: async () => { await call('memory:forget', r.id); toast(t('toast.forgot')); load(); } }, t('forget')),
         h('button', { title: t('proof.title'), onclick: () => call('memory:proof', r.id) }, t('proof'))))) : [h('p', { className: 'muted' }, input.value.trim() ? t('memory.nothing') : t('memory.will'))]));
   };
   input.addEventListener('input', load);
@@ -496,6 +509,9 @@ async function settingsPanel(body) {
   engine.addEventListener('change', () => { searxField.hidden = engine.value !== 'searxng'; call('settings:set', { searchEngine: engine.value }); });
   const days = h('select', {}, ...[[30, t('days.30')], [90, t('days.90')], [365, t('days.365')], [0, t('days.0')]].map(([v, l]) => h('option', { value: v }, l)));
   days.value = cfg.retentionDays;
+  const firewall = h('textarea', { rows: 3, id: 'blockedterms', value: (cfg.blockedTerms || []).join('\n'),
+    onchange: (e) => call('settings:set', { blockedTerms: e.target.value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
+  const router = h('input', { type: 'checkbox', id: 'router', checked: cfg.sensitiveLocal, onchange: (e) => call('settings:set', { sensitiveLocal: e.target.checked }) });
   days.addEventListener('change', () => call('settings:set', { retentionDays: Number(days.value) }));
   const language = h('select', { id: 'language', onchange: (e) => call('settings:set', { language: e.target.value }) },
     h('option', { value: 'auto' }, t('settings.language.auto')), ...languageList.map(([v, l]) => h('option', { value: v }, l)));
@@ -504,7 +520,7 @@ async function settingsPanel(body) {
     ...['system', 'light', 'dark'].map((v) => h('option', { value: v }, t('theme.' + v))));
   theme.value = cfg.theme;
   if (cfg.managed.length) body.append(h('p', { className: 'card' }, t('policy.managed')));
-  body.append(h('h3', {}, t('settings.look')), field(t('settings.language'), language), field(t('settings.theme'), theme), h('h3', {}, t('settings.model')), field(t('settings.provider'), provider), field(t('settings.key'), key), field(t('settings.modelfield'), model), options, h('div', { className: 'row' },
+  body.append(h('h3', {}, t('settings.look')), field(t('settings.language'), language), field(t('settings.theme'), theme), h('h3', {}, t('settings.model')), field(t('settings.provider'), provider), field(t('settings.key'), key), field(t('settings.modelfield'), model), options, h('label', { className: 'check' }, router, t('router.label')), field(t('fw.label'), firewall), h('div', { className: 'row' },
     h('button', { onclick: async () => {
       const mode = await call('settings:key', provider.value, key.value);
       key.value = '';
@@ -570,7 +586,45 @@ async function downloadsPanel(body) {
   await load();
 }
 
+async function decisionsPanel(body, url = '') {
+  const title = h('input', { id: 'dectitle' });
+  const conclusion = h('textarea', { rows: 3, id: 'decconclusion' });
+  const assumptions = h('textarea', { rows: 2, id: 'decassumptions' });
+  const current = state.tabs.find((x) => x.id === state.activeId)?.url || '';
+  const urls = h('textarea', { rows: 3, id: 'decurls', value: url || current });
+  const msg = h('p', { className: 'muted' });
+  const list = h('div', { id: 'declist' });
+  const load = async () => {
+    const rows = await call('decisions:list');
+    list.replaceChildren(...(rows.length ? rows.map((d) => h('div', { className: 'card decision' },
+      h('span', { className: `chip ${d.status}` }, t('dec.' + d.status)), h('strong', {}, d.title), h('div', {}, d.conclusion),
+      ...d.sources.map((s) => h('div', {}, link(s.url, s.url),
+        ...s.removed.map((l) => h('div', { className: 'diff removed' }, '− ' + l)), ...s.added.map((l) => h('div', { className: 'diff added' }, '+ ' + l)))),
+      h('div', { className: 'row' },
+        h('button', { className: 'check', onclick: async () => { list.prepend(wave(true)); await call('decisions:check', d.id); load(); } }, t('dec.check')),
+        d.status !== 'ok' && h('button', { onclick: async () => { await call('decisions:reviewed', d.id); load(); } }, t('dec.reviewed')),
+        h('button', { onclick: () => call('decisions:export', d.id) }, t('dec.capsule')),
+        h('button', { className: 'danger', onclick: async () => { await call('decisions:delete', d.id); load(); } }, t('dec.delete')))))
+      : [h('p', { className: 'muted' }, t('dec.empty'))]));
+  };
+  const save = h('button', { className: 'primary', id: 'decsave', onclick: async () => {
+    save.disabled = true;
+    msg.replaceChildren(wave(true));
+    try {
+      await call('decisions:create', { title: title.value, conclusion: conclusion.value, assumptions: assumptions.value, urls: urls.value.split('\n') });
+      title.value = conclusion.value = assumptions.value = '';
+      msg.textContent = '';
+      await load();
+    } catch (e) { msg.textContent = errorText(e); }
+    save.disabled = false;
+  } }, t('dec.save'));
+  body.append(h('p', { className: 'muted' }, t('dec.intro')), field(t('dec.title'), title), field(t('dec.conclusion'), conclusion),
+    field(t('dec.assumptions'), assumptions), field(t('dec.urls'), urls), h('div', { className: 'row' }, save), msg, list);
+  await load();
+}
+
 const PANELS = {
+  decisions: ['nav.decisions', decisionsPanel],
   passwords: ['nav.passwords', passwordsPanel], downloads: ['nav.downloads', downloadsPanel],
   ai: ['nav.ai', aiPanel], memory: ['nav.memory', memoryPanel], agents: ['nav.agents', agentsPanel],
   shield: ['nav.shield', shieldPanel], settings: ['nav.settings', settingsPanel],

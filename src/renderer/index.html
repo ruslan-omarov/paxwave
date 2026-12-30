@@ -2,14 +2,14 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'">
 <meta name="color-scheme" content="light dark">
-<title>Izden</title>
+<title>Erkin</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <svg id="sprite" hidden>
-  <symbol id="i-mark" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.75" fill="none" stroke="currentColor" stroke-width="2.5"/><circle cx="10" cy="10" r="1.9" fill="currentColor" stroke="none"/><circle cx="17.4" cy="17.4" r="1.5" fill="currentColor" stroke="none"/><circle cx="21.2" cy="21.2" r="1.2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-mark" viewBox="0 0 24 24"><path d="M18.9 8.2A8.2 8.2 0 1 1 15.8 4.9" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><circle cx="18.2" cy="5.2" r="2.1" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-search" viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.25"/><path d="m13 13 3.75 3.75"/></symbol>
   <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11"/></symbol>
   <symbol id="i-close" viewBox="0 0 20 20"><path d="m6 6 8 8M14 6l-8 8"/></symbol>
@@ -30,65 +30,66 @@
 </svg>
 
 <aside id="sidebar">
-  <div class="brand"><svg class="mark"><use href="#i-mark"/></svg><span>Izden</span></div>
+  <div class="brand"><svg class="mark"><use href="#i-mark"/></svg><span>Erkin</span></div>
   <div class="newrow">
-    <button id="newtab" class="item"><svg class="icon"><use href="#i-plus"/></svg><span class="label">Новая вкладка</span><kbd id="newtabkey"></kbd></button>
-    <button id="newprivate" class="iconbtn" title="Приватная вкладка" aria-label="Приватная вкладка"><svg class="icon"><use href="#i-private"/></svg></button>
+    <button id="newtab" class="item"><svg class="icon"><use href="#i-plus"/></svg><span class="label" data-i18n="tabs.new">Новая вкладка</span><kbd id="newtabkey"></kbd></button>
+    <button id="newprivate" class="iconbtn" title="Приватная вкладка" data-i18n-title="tabs.private" aria-label="Приватная вкладка" data-i18n-aria-label="tabs.private"><svg class="icon"><use href="#i-private"/></svg></button>
   </div>
-  <div id="tabs" role="tablist" aria-orientation="vertical" aria-label="Вкладки"></div>
-  <div class="section" id="bookmarkshead" hidden>Избранное</div>
+  <div id="tabs" role="tablist" aria-orientation="vertical" aria-label="Вкладки" data-i18n-aria-label="tabs.label"></div>
+  <div class="section" id="bookmarkshead" hidden data-i18n="bookmarks">Избранное</div>
   <div id="bookmarks"></div>
-  <nav aria-label="Инструменты">
-    <button data-panel="ai" class="item"><svg class="icon"><use href="#i-ai"/></svg><span class="label">AI-ассистент</span></button>
-    <button data-panel="memory" class="item"><svg class="icon"><use href="#i-memory"/></svg><span class="label">Память</span><span id="memcount" class="badge"></span></button>
-    <button data-panel="agents" class="item"><svg class="icon"><use href="#i-agents"/></svg><span class="label">Агенты</span></button>
-    <button data-panel="passwords" class="item"><svg class="icon"><use href="#i-key"/></svg><span class="label">Пароли</span></button>
-    <button data-panel="downloads" class="item"><svg class="icon"><use href="#i-download"/></svg><span class="label">Загрузки</span></button>
-    <button data-panel="shield" class="item"><svg class="icon"><use href="#i-shield"/></svg><span class="label">Shield</span></button>
-    <button data-panel="settings" class="item"><svg class="icon"><use href="#i-settings"/></svg><span class="label">Настройки</span></button>
+  <nav aria-label="Инструменты" data-i18n-aria-label="tools">
+    <button data-panel="ai" class="item"><svg class="icon"><use href="#i-ai"/></svg><span class="label" data-i18n="nav.ai">AI-ассистент</span></button>
+    <button data-panel="memory" class="item"><svg class="icon"><use href="#i-memory"/></svg><span class="label" data-i18n="nav.memory">Память</span><span id="memcount" class="badge"></span></button>
+    <button data-panel="agents" class="item"><svg class="icon"><use href="#i-agents"/></svg><span class="label" data-i18n="nav.agents">Агенты</span></button>
+    <button data-panel="passwords" class="item"><svg class="icon"><use href="#i-key"/></svg><span class="label" data-i18n="nav.passwords">Пароли</span></button>
+    <button data-panel="downloads" class="item"><svg class="icon"><use href="#i-download"/></svg><span class="label" data-i18n="nav.downloads">Загрузки</span></button>
+    <button data-panel="shield" class="item"><svg class="icon"><use href="#i-shield"/></svg><span class="label" data-i18n="nav.shield">Shield</span></button>
+    <button data-panel="settings" class="item"><svg class="icon"><use href="#i-settings"/></svg><span class="label" data-i18n="nav.settings">Настройки</span></button>
   </nav>
 </aside>
 
 <header id="toolbar">
-  <button id="back" class="iconbtn" title="Назад" aria-label="Назад"><svg class="icon"><use href="#i-back"/></svg></button>
-  <button id="forward" class="iconbtn" title="Вперёд" aria-label="Вперёд"><svg class="icon"><use href="#i-forward"/></svg></button>
-  <button id="reload" class="iconbtn" title="Обновить" aria-label="Обновить"><svg class="icon"><use href="#i-reload"/></svg></button>
+  <button id="back" class="iconbtn" title="Назад" data-i18n-title="back" aria-label="Назад" data-i18n-aria-label="back"><svg class="icon"><use href="#i-back"/></svg></button>
+  <button id="forward" class="iconbtn" title="Вперёд" data-i18n-title="forward" aria-label="Вперёд" data-i18n-aria-label="forward"><svg class="icon"><use href="#i-forward"/></svg></button>
+  <button id="reload" class="iconbtn" title="Обновить" data-i18n-title="reload" aria-label="Обновить" data-i18n-aria-label="reload"><svg class="icon"><use href="#i-reload"/></svg></button>
   <form id="addressform">
     <span id="siteicon"><svg class="icon"><use href="#i-search"/></svg></span>
-    <input id="address" spellcheck="false" autocomplete="off" aria-label="Адрес или поиск" placeholder="Адрес, поиск или команда с @">
-    <button id="star" type="button" class="iconbtn" title="В избранное" aria-label="В избранное" aria-pressed="false"><svg class="icon"><use href="#i-star"/></svg></button>
+    <input id="address" spellcheck="false" autocomplete="off" aria-label="Адрес или поиск" data-i18n-aria-label="address.label" placeholder="Адрес, поиск или команда с @" data-i18n-placeholder="address.placeholder">
+    <button id="star" type="button" class="iconbtn" title="В избранное" data-i18n-title="bookmark.add" aria-label="В избранное" data-i18n-aria-label="bookmark.add" aria-pressed="false"><svg class="icon"><use href="#i-star"/></svg></button>
   </form>
-  <span id="findbox" hidden><input id="find" aria-label="Найти на странице" placeholder="Найти на странице"><span id="findcount" aria-live="polite"></span><button id="findclose" class="iconbtn" title="Закрыть поиск" aria-label="Закрыть поиск"><svg class="icon"><use href="#i-close"/></svg></button></span>
-  <button id="aibtn" class="iconbtn" title="Панель AI" aria-label="Панель AI" aria-pressed="false"><svg class="icon"><use href="#i-ai"/></svg></button>
+  <span id="findbox" hidden><input id="find" aria-label="Найти на странице" data-i18n-aria-label="find" placeholder="Найти на странице" data-i18n-placeholder="find"><span id="findcount" aria-live="polite"></span><button id="findclose" class="iconbtn" title="Закрыть поиск" data-i18n-title="find.close" aria-label="Закрыть поиск" data-i18n-aria-label="find.close"><svg class="icon"><use href="#i-close"/></svg></button></span>
+  <button id="aibtn" class="iconbtn" title="Панель AI" data-i18n-title="ai.panel" aria-label="Панель AI" data-i18n-aria-label="ai.panel" aria-pressed="false"><svg class="icon"><use href="#i-ai"/></svg></button>
 </header>
 
 <main id="content">
   <div id="home">
-    <h1><svg class="mark"><use href="#i-mark"/></svg><span>Izden</span></h1>
+    <h1><svg class="mark"><use href="#i-mark"/></svg><span>Erkin</span></h1>
+    <p id="tagline" data-i18n="tagline">A free web, with AI on your side</p>
     <form id="homeform">
       <svg class="icon"><use href="#i-search"/></svg>
-      <input id="homesearch" spellcheck="false" autocomplete="off" aria-label="Поиск или адрес" placeholder="Поиск или адрес сайта">
+      <input id="homesearch" spellcheck="false" autocomplete="off" aria-label="Поиск или адрес" placeholder="Поиск или адрес сайта" data-i18n-placeholder="home.search">
     </form>
-    <section id="trail" aria-label="Недавние страницы из памяти" hidden></section>
-    <p id="privatenote" hidden>Это приватная вкладка. Её страницы не попадут в память, а на вопросы ответит только локальная модель.</p>
+    <section id="trail" aria-label="Недавние страницы из памяти" data-i18n-aria-label="home.recent" hidden></section>
+    <p id="privatenote" hidden data-i18n="home.private">Это приватная вкладка. Её страницы не попадут в память, а на вопросы ответит только локальная модель.</p>
     <div id="summary">
       <button id="memcard" class="summaryrow"><svg class="icon"><use href="#i-memory"/></svg><span id="memline"></span></button>
       <button id="agentcard" class="summaryrow"><svg class="icon"><use href="#i-agents"/></svg><span id="agentline"></span></button>
     </div>
-    <h2>Команды для строки поиска</h2>
+    <h2 data-i18n="home.commands">Команды для строки поиска</h2>
     <table id="commands"></table>
   </div>
   <div id="error" hidden>
     <svg class="icon"><use href="#i-warn"/></svg>
-    <h2>Страница не открылась</h2>
+    <h2 data-i18n="err.title">Страница не открылась</h2>
     <p id="errorhint"></p>
     <p id="errortext"></p>
-    <button id="errorretry" class="primary">Попробовать снова</button>
+    <button id="errorretry" class="primary" data-i18n="err.retry">Попробовать снова</button>
   </div>
 </main>
 
 <section id="panel" aria-labelledby="paneltitle" hidden>
-  <div class="panelhead"><h2 id="paneltitle"></h2><button id="panelclose" class="iconbtn" title="Закрыть панель" aria-label="Закрыть панель"><svg class="icon"><use href="#i-close"/></svg></button></div>
+  <div class="panelhead"><h2 id="paneltitle"></h2><button id="panelclose" class="iconbtn" title="Закрыть панель" data-i18n-title="close.panel" aria-label="Закрыть панель" data-i18n-aria-label="close.panel"><svg class="icon"><use href="#i-close"/></svg></button></div>
   <div id="panelbody"></div>
 </section>
 <script src="app.js"></script>

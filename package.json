@@ -1,0 +1,80 @@
+{
+  "name": "izden",
+  "version": "0.1.0",
+  "description": "Open-source AI-браузер с локальной памятью, защитой данных и агентами",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/core.test.js",
+    "test:e2e": "node test/e2e.js",
+    "agent": "node server/agent-runner.js",
+    "dist:mac": "electron-builder --mac --publish never",
+    "dist:win": "electron-builder --win --publish never",
+    "dist:linux": "electron-builder --linux --publish never"
+  },
+  "keywords": [
+    "browser",
+    "ai",
+    "privacy",
+    "electron"
+  ],
+  "author": "Ruslan Omarov",
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
+    "playwright": "^1.66.1"
+  },
+  "productName": "Izden",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "build": {
+    "appId": "kz.izden.browser",
+    "productName": "Izden",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "artifactName": "Izden-${version}-mac-${arch}.${ext}",
+      "extendInfo": {
+        "CFBundleURLTypes": [
+          {
+            "CFBundleURLName": "Web",
+            "CFBundleURLSchemes": [
+              "http",
+              "https"
+            ]
+          }
+        ]
+      }
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "artifactName": "IzdenSetup-${version}.${ext}"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Network",
+      "artifactName": "Izden-${version}-linux-${arch}.${ext}"
+    }
+  }
+}

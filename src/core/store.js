@@ -1,4 +1,5 @@
 'use strict';
+const { t } = require('./i18n');
 // Локальное хранилище: память, закладки, агенты, журнал. SQLite встроен в Node/Electron.
 const { DatabaseSync } = require('node:sqlite');
 const crypto = require('node:crypto');
@@ -113,9 +114,27 @@ class Store {
 
   exportAll() {
     return {
-      format: 'izden-memory', version: 1, exported: new Date().toISOString(),
+      format: 'paxwave-memory', version: 1, exported: new Date().toISOString(),
       pages: this.q('SELECT url, title, text, first_seen, last_seen, visits, changes FROM pages ORDER BY last_seen').all(),
       bookmarks: this.bookmarks(),
+    };
+  }
+
+  // цифры для инфографики на новой вкладке: считаются из локальной базы и никуда не уходят
+  insights(now = Date.now()) {
+    const days = [];
+    const start = new Date(now);
+    start.setHours(0, 0, 0, 0);
+    for (let i = 6; i >= 0; i--) {
+      const from = new Date(start), to = new Date(start);
+      from.setDate(start.getDate() - i);
+      to.setDate(start.getDate() - i + 1);
+      days.push({ day: from.getTime(), pages: this.q('SELECT COUNT(*) AS n FROM pages WHERE last_seen>=? AND last_seen<?').get(from.getTime(), to.getTime()).n });
+    }
+    return {
+      days,
+      top: this.q('SELECT domain, SUM(visits) AS visits FROM pages GROUP BY domain ORDER BY visits DESC, domain LIMIT 4').all(),
+      changes: this.q("SELECT COUNT(*) AS n FROM runs WHERE status='changed' AND ts>=?").get(days[0].day).n,
     };
   }
 
@@ -171,9 +190,9 @@ class Store {
     const p = page && this.q('SELECT * FROM proofs WHERE page_id=? ORDER BY seq DESC LIMIT 1').get(pageId);
     if (!p) return null;
     const r = this.q('SELECT * FROM chain WHERE seq=?').get(p.seq);
-    return { format: 'izden-proof', version: 1, url: page.url, title: page.title, text: page.text, contentHash: p.content_hash,
+    return { format: 'paxwave-proof', version: 1, url: page.url, title: page.title, text: page.text, contentHash: p.content_hash,
       salt: p.salt, seq: r.seq, ts: r.ts, savedAt: new Date(r.ts).toISOString(), prev: r.prev, hash: r.hash, chainHead: this.verifyChain().head || null,
-      note: 'Подтверждает целостность записи в локальной цепочке. Для доказательства третьей стороне chainHead нужно заранее передать независимому получателю.' };
+      note: t('proof.note') };
   }
 
   auditLog(limit = 100) { return this.q('SELECT ts, actor, action, detail FROM audit ORDER BY id DESC LIMIT ?').all(limit); }

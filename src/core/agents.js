@@ -2,6 +2,7 @@
 // Агенты мониторинга. Один и тот же код работает в браузере и на сервере.
 const { sha } = require('./store');
 const { isWebUrl, cleanUrl } = require('./shield');
+const { t, language } = require('./i18n');
 const { mask, ALWAYS } = require('./pii');
 
 const MIN_INTERVAL = 15; // минут
@@ -30,10 +31,10 @@ function diffLines(before, after) {
 }
 
 async function fetchText(url, fetchImpl = fetch) {
-  if (!isWebUrl(url)) throw new Error('Разрешены только http и https');
+  if (!isWebUrl(url)) throw new Error(t('agents.httponly'));
   const res = await fetchImpl(url, {
     signal: AbortSignal.timeout(20000),
-    headers: { 'user-agent': 'IzdenAgent/0.1', accept: 'text/html,application/xhtml+xml,text/plain,application/json,application/atom+xml' },
+    headers: { 'user-agent': 'PaxwaveAgent/0.1', accept: 'text/html,application/xhtml+xml,text/plain,application/json,application/atom+xml' },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const chunks = [];
@@ -49,7 +50,7 @@ async function fetchText(url, fetchImpl = fetch) {
 
 function createAgent(store, { name, urls, intervalMin = 1440 }) {
   const list = [...new Set((urls || []).map((u) => cleanUrl(String(u).trim())).filter(isWebUrl))];
-  if (!list.length) throw new Error('Добавьте хотя бы один адрес http(s)');
+  if (!list.length) throw new Error(t('agents.needurl'));
   const every = Math.max(MIN_INTERVAL, Math.round(Number(intervalMin) || 1440));
   const id = store.q('INSERT INTO agents(name, urls, interval_min, created) VALUES(?,?,?,?)')
     .run(String(name || new URL(list[0]).hostname).slice(0, 120), JSON.stringify(list), every, Date.now()).lastInsertRowid;
@@ -103,15 +104,15 @@ function report(store, sinceMs = Date.now() - 86400000) {
     WHERE r.ts >= ? ORDER BY a.name, r.ts DESC`).all(sinceMs);
   const changed = rows.filter((r) => r.status === 'changed');
   const errors = rows.filter((r) => r.status.startsWith('error'));
-  const out = [`# Отчёт Izden за ${new Date().toLocaleString('ru-RU')}`,
-    `Проверок: ${rows.length}, изменений: ${changed.length}, ошибок: ${errors.length}`, ''];
+  const out = [`# ${t('report.title', { time: new Date().toLocaleString(language()) })}`,
+    t('report.stats', { checks: rows.length, changes: changed.length, errors: errors.length }), ''];
   for (const r of changed) {
-    out.push(`## ${r.name}: ${r.url}`, `Проверено ${new Date(r.ts).toLocaleString('ru-RU')}`);
-    if (r.added) out.push('', 'Добавлено:', ...r.added.split('\n').map((l) => '+ ' + l));
-    if (r.removed) out.push('', 'Удалено:', ...r.removed.split('\n').map((l) => '- ' + l));
+    out.push(`## ${r.name}: ${r.url}`, t('agent.checked', { time: new Date(r.ts).toLocaleString(language()) }));
+    if (r.added) out.push('', t('report.added'), ...r.added.split('\n').map((l) => '+ ' + l));
+    if (r.removed) out.push('', t('report.removed'), ...r.removed.split('\n').map((l) => '- ' + l));
     out.push('');
   }
-  for (const r of errors) out.push(`Ошибка: ${r.name} ${r.url}: ${r.status}`);
+  for (const r of errors) out.push(`${t('report.error')}: ${r.name} ${r.url}: ${r.status}`);
   return out.join('\n');
 }
 

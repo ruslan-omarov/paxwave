@@ -42,6 +42,20 @@ function isTracker(url) {
   return TRACKERS.some((d) => matchesDomain(host, d));
 }
 
+const TRACKING_PARAM = /^(?:utm_[a-z_]+|fbclid|gclid|gbraid|wbraid|dclid|yclid|msclkid|ttclid|twclid|igshid|mc_eid|_openstat)$/i;
+
+// Метки слежки в адресе («чистая ссылка»): убираем только известные, остальное не трогаем
+function stripTracking(url) {
+  try {
+    const u = new URL(url);
+    const parts = u.search.slice(1).split('&');
+    const kept = parts.filter((p) => !TRACKING_PARAM.test(p.split('=')[0]));
+    if (kept.length === parts.length) return url;
+    u.search = kept.join('&'); // остальные параметры остаются байт в байт
+    return u.toString();
+  } catch { return url; }
+}
+
 // Убираем логины, токены и фрагменты с ключами перед сохранением URL
 function cleanUrl(url) {
   try {
@@ -65,4 +79,4 @@ function lookalike(url) {
   return mixed || disguised ? host : null;
 }
 
-module.exports = { lookalike, DEFAULT_EXCLUDED, TRACKERS, hostOf, matchesDomain, isWebUrl, isExcludedFromMemory, isTracker, cleanUrl };
+module.exports = { stripTracking, lookalike, DEFAULT_EXCLUDED, TRACKERS, hostOf, matchesDomain, isWebUrl, isExcludedFromMemory, isTracker, cleanUrl };

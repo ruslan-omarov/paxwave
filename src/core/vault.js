@@ -1,4 +1,5 @@
 'use strict';
+const { t } = require('./i18n');
 // Пароли. Секрет хранится только зашифрованным; шифрование даёт система (на Mac — Связка ключей).
 const { hostOf } = require('./shield');
 
@@ -20,9 +21,9 @@ class Vault {
 
   add(url, username, password) {
     const origin = originOf(url);
-    if (!origin) throw new Error('Пароли сохраняются только для адресов https');
-    if (!password) throw new Error('Пустой пароль');
-    if (!this.crypt.available()) throw new Error('Системное шифрование недоступно, пароль не сохранён');
+    if (!origin) throw new Error(t('vault.https'));
+    if (!password) throw new Error(t('vault.empty'));
+    if (!this.crypt.available()) throw new Error(t('vault.nocrypt'));
     this.store.q(`INSERT INTO credentials(origin, username, secret, created) VALUES(?,?,?,?)
       ON CONFLICT(origin, username) DO UPDATE SET secret=excluded.secret, created=excluded.created`)
       .run(origin, String(username || ''), this.crypt.encrypt(String(password)), Date.now());

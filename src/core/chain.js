@@ -9,7 +9,7 @@ const auditData = (ts, actor, action, detail) => sha(JSON.stringify([ts, actor, 
 const pageData = (salt, url, contentHash) => sha(JSON.stringify([salt, url, contentHash]));
 
 function verifyProof(p) {
-  return Boolean(p && p.format === 'izden-proof' && sha(String(p.text)) === p.contentHash &&
+  return Boolean(p && p.format === 'paxwave-proof' && sha(String(p.text)) === p.contentHash &&
     linkHash({ seq: p.seq, ts: p.ts, kind: 'page', dataHash: pageData(p.salt, p.url, p.contentHash), prev: p.prev }) === p.hash);
 }
 

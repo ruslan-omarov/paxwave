@@ -8,9 +8,11 @@ const ai = require('../core/ai');
 const commands = require('../core/commands');
 const shield = require('../core/shield');
 const skills = require('../core/skills');
+const i18n = require('../core/i18n');
+const { t } = i18n;
 const { Vault, originOf, readScript, fillScript } = require('../core/vault');
 
-if (process.env.IZDEN_USER_DATA) app.setPath('userData', process.env.IZDEN_USER_DATA);
+if (process.env.ERKIN_USER_DATA) app.setPath('userData', process.env.ERKIN_USER_DATA);
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
 const TOOLBAR = 52, SIDEBAR = 230, PANEL = 380;
@@ -27,7 +29,7 @@ let blocked = 0;
 const DEFAULTS = {
   searchEngine: 'duckduckgo', searxngUrl: '', memoryEnabled: true, retentionDays: 365,
   excluded: shield.DEFAULT_EXCLUDED, blockTrackers: true, httpsOnly: true,
-  provider: 'anthropic', models: {}, aiEnabled: true, permissions: {}, keys: {}, session: [], activeIndex: 0,
+  provider: 'anthropic', models: {}, language: 'auto', theme: 'system', aiEnabled: true, permissions: {}, keys: {}, session: [], activeIndex: 0,
 };
 
 const file = (name) => path.join(app.getPath('userData'), name);
@@ -45,6 +47,11 @@ function scheduleSave() {
   if (!saveTimer) saveTimer = setTimeout(() => { saveTimer = null; saveSettings(); }, 500);
 }
 
+function applyLook() {
+  nativeTheme.themeSource = ['light', 'dark'].includes(settings.theme) ? settings.theme : 'system';
+  i18n.setLanguage(settings.language, app.getPreferredSystemLanguages());
+}
+
 function getKey(provider) {
   if (sessionKeys[provider]) return sessionKeys[provider];
   const enc = settings.keys[provider];
@@ -57,7 +64,7 @@ const send = (channel, data) => win && !win.isDestroyed() && win.webContents.sen
 
 function publicState() {
   return {
-    activeId, panelOpen, blocked,
+    activeId, panelOpen, blocked, dark: nativeTheme.shouldUseDarkColors,
     tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url, loading: t.loading, private: t.private, error: t.error, favicon: t.favicon,
       canBack: Boolean(t.view?.webContents.navigationHistory.canGoBack()),
       canForward: Boolean(t.view?.webContents.navigationHistory.canGoForward()) })),
@@ -97,7 +104,7 @@ function hardenSession(ses) {
   if (hardened.has(ses)) return;
   hardened.add(ses);
   const allowed = new Set(['fullscreen', 'clipboard-sanitized-write']);
-  const ask = { media: 'камеру или микрофон', geolocation: 'ваше местоположение', notifications: 'уведомления' };
+  const ask = { media: t('perm.media'), geolocation: t('perm.geolocation'), notifications: t('perm.notifications') };
   const temporary = {}; // решения приватных вкладок не сохраняются
   const decisions = () => (ses.isPersistent() ? settings.permissions : temporary);
   ses.setPermissionRequestHandler(async (wc, permission, cb, details) => {
@@ -110,8 +117,8 @@ function hardenSession(ses) {
     }
     let ok = decisions()[origin]?.[permission];
     if (ok === undefined) {
-      const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: ['Запретить', 'Разрешить'], defaultId: 0, cancelId: 0,
-        message: `Разрешить ${shield.hostOf(origin)} использовать ${ask[permission]}?` });
+      const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: [t('deny'), t('allow')], defaultId: 0, cancelId: 0,
+        message: t('perm.ask', { site: shield.hostOf(origin), what: ask[permission] }) });
       ok = response === 1;
       (decisions()[origin] ||= {})[permission] = ok;
       saveSettings();
@@ -125,13 +132,13 @@ function hardenSession(ses) {
   ses.on('will-download', (_e, item) => {
     const d = { id: nextDownload++, name: item.getFilename(), received: 0, total: item.getTotalBytes(), state: 'progressing', path: '' };
     downloads.unshift(d);
-    store.log('user', 'download.start', ses.isPersistent() ? `${d.name} ${shield.hostOf(item.getURL())}` : 'приватная вкладка');
+    store.log('user', 'download.start', ses.isPersistent() ? `${d.name} ${shield.hostOf(item.getURL())}` : t('log.privatetab'));
     const sync = (state) => { d.received = item.getReceivedBytes(); d.path = item.getSavePath(); d.state = state; send('downloads-changed'); };
     item.on('updated', (_ev, state) => sync(state));
     item.once('done', (_ev, state) => sync(state));
     send('open-panel', 'downloads');
   });
-  ses.setUserAgent(ses.getUserAgent().replace(/\s(Electron|izden|Izden)\/\S+/g, ''));
+  ses.setUserAgent(ses.getUserAgent().replace(/\s(Electron|erkin|Erkin)\/\S+/g, ''), `${i18n.language()},en`);
   ses.webRequest.onBeforeRequest((d, cb) => {
     if (settings.blockTrackers && d.resourceType !== 'mainFrame' && shield.isTracker(d.url)) {
       blocked++;
@@ -220,8 +227,8 @@ function ensureView(tab) {
     if (fake && !warned.has(fake)) {
       warned.add(fake);
       store.log('shield', 'lookalike', fake);
-      dialog.showMessageBox(win, { type: 'warning', message: 'Адрес может подделывать другой сайт',
-        detail: `В адресе «${fake}» смешаны похожие буквы разных алфавитов. Не вводите здесь пароли и данные карт.` });
+      dialog.showMessageBox(win, { type: 'warning', message: t('spoof.title'),
+        detail: t('spoof.detail', { host: fake }) });
     }
   });
   wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) { tab.url = url; update(); setTimeout(() => capture(tab), 1500); } });
@@ -232,7 +239,7 @@ function ensureView(tab) {
   });
   wc.on('render-process-gone', (_e, details) => {
     if (details.reason === 'clean-exit') return;
-    tab.error = 'Вкладка перестала работать. Нажмите «Обновить».'; tab.loading = false; update();
+    tab.error = t('err.crashed'); tab.loading = false; update();
   });
   wc.on('found-in-page', (_e, r) => send('found', { n: r.activeMatchOrdinal, total: r.matches }));
   tab.view = view;
@@ -248,7 +255,7 @@ function navigate(tab, url) {
 }
 
 function newTab(url, opts = {}) {
-  const tab = { id: nextId++, title: opts.private ? 'Приватная вкладка' : 'Новая вкладка', url: '', loading: false, private: Boolean(opts.private), view: null, error: null };
+  const tab = { id: nextId++, title: opts.private ? t('tabs.private') : t('tabs.new'), url: '', loading: false, private: Boolean(opts.private), view: null, error: null };
   // ссылка из страницы открывается рядом с родителем
   const parent = opts.after ? tabs.findIndex((t) => t.id === opts.after) : -1;
   if (parent >= 0) tabs.splice(parent + 1, 0, tab); else tabs.push(tab);
@@ -299,25 +306,25 @@ function contextMenu(tab, p) {
   const wc = tab.view.webContents;
   const items = [];
   if (p.linkURL && shield.isWebUrl(p.linkURL)) {
-    items.push({ label: 'Открыть ссылку в новой вкладке', click: () => newTab(p.linkURL, { private: tab.private, after: tab.id, background: true }) },
-      { label: 'Скопировать адрес ссылки', click: () => clipboard.writeText(p.linkURL) }, { type: 'separator' });
+    items.push({ label: t('ctx.openlink'), click: () => newTab(p.linkURL, { private: tab.private, after: tab.id, background: true }) },
+      { label: t('ctx.copylink'), click: () => clipboard.writeText(p.linkURL) }, { type: 'separator' });
   }
-  if (p.isEditable) items.push({ role: 'cut', label: 'Вырезать' }, { role: 'copy', label: 'Копировать' }, { role: 'paste', label: 'Вставить' }, { type: 'separator' });
+  if (p.isEditable) items.push({ role: 'cut', label: t('cut') }, { role: 'copy', label: t('copy') }, { role: 'paste', label: t('paste') }, { type: 'separator' });
   else if (p.selectionText) {
     const text = p.selectionText.trim().slice(0, 200);
-    items.push({ role: 'copy', label: 'Копировать' },
-      { label: 'Искать выделенное', click: () => newTab(commands.searchUrl(text, settings), { private: tab.private, after: tab.id }) },
-      { label: 'Найти в памяти', click: () => send('memory-query', text) }, { type: 'separator' });
+    items.push({ role: 'copy', label: t('copy') },
+      { label: t('ctx.searchsel'), click: () => newTab(commands.searchUrl(text, settings), { private: tab.private, after: tab.id }) },
+      { label: t('ctx.findmemory'), click: () => send('memory-query', text) }, { type: 'separator' });
   }
-  items.push({ label: 'Назад', enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() },
-    { label: 'Вперёд', enabled: wc.navigationHistory.canGoForward(), click: () => wc.navigationHistory.goForward() },
-    { label: 'Обновить', click: () => wc.reload() });
+  items.push({ label: t('back'), enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() },
+    { label: t('forward'), enabled: wc.navigationHistory.canGoForward(), click: () => wc.navigationHistory.goForward() },
+    { label: t('reload'), click: () => wc.reload() });
   Menu.buildFromTemplate(items).popup({ window: win });
 }
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1360, height: 860, minWidth: 900, minHeight: 560, title: 'Izden', backgroundColor: nativeTheme.shouldUseDarkColors ? '#1f2421' : '#fcfdfb',
+    width: 1360, height: 860, minWidth: 900, minHeight: 560, title: 'Erkin', backgroundColor: nativeTheme.shouldUseDarkColors ? '#171721' : '#f2f0eb',
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 19 } } : {}),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
@@ -347,7 +354,7 @@ async function runOne(agent) {
   try {
     const results = await agents.runAgent(store, agent);
     const n = results.filter((r) => r.status === 'changed').length;
-    if (n && Notification.isSupported()) new Notification({ title: `Izden: ${agent.name}`, body: `Изменений на страницах: ${n}` }).show();
+    if (n && Notification.isSupported()) new Notification({ title: `Erkin: ${agent.name}`, body: t('agent.notify', { n }) }).show();
   } finally {
     running.delete(agent.id);
     send('agents-changed');
@@ -365,7 +372,7 @@ async function pageSource(tab, cloud) {
 }
 
 function requireAi() {
-  if (!settings.aiEnabled) throw new Error('AI выключен в настройках');
+  if (!settings.aiEnabled) throw new Error(t('ai.off'));
 }
 
 // Подтверждение личности перед выдачей пароля: Touch ID, а без него явное подтверждение
@@ -373,20 +380,20 @@ async function confirmOwner(reason) {
   if (process.platform === 'darwin' && systemPreferences.canPromptTouchID()) {
     try { await systemPreferences.promptTouchID(reason); return true; } catch { return false; }
   }
-  const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: ['Отмена', 'Подтвердить'], defaultId: 0, cancelId: 0, message: reason });
+  const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: [t('cancel'), t('confirm')], defaultId: 0, cancelId: 0, message: reason });
   return response === 1;
 }
 
 function activePage() {
   const tab = active();
-  if (!tab?.view || tab.error) throw new Error('Откройте страницу входа');
+  if (!tab?.view || tab.error) throw new Error(t('need.loginpage'));
   return tab.view.webContents;
 }
 
 async function gather({ question, scope }) {
   requireAi();
   const q = String(question || '').trim();
-  if (!q) throw new Error('Напишите вопрос');
+  if (!q) throw new Error(t('need.question'));
   const tab = active();
   let provider = settings.provider;
   // приватная вкладка: только локальная модель
@@ -394,16 +401,16 @@ async function gather({ question, scope }) {
   let sources = [];
   if (scope === 'memory') {
     sources = store.search(q, { limit: 6 }).map((r) => ({ url: r.url, date: r.last_seen, text: store.getPage(r.id).text }));
-    if (!sources.length) throw new Error('В памяти пока нет страниц по этому запросу');
+    if (!sources.length) throw new Error(t('memory.nomatch'));
   } else if (scope === 'page' && tab?.view && tab.url && !tab.error) {
     const source = await pageSource(tab, !ai.PROVIDERS[provider]?.local);
-    if (!source) throw new Error('Этот сайт в защищённом списке: его содержимое не отправляется в облачные модели. Используйте Ollama.');
+    if (!source) throw new Error(t('ai.protected'));
     sources = [source];
   } else if (scope === 'tabs') {
     // приватные и защищённые вкладки в сравнение не попадают
     const open = tabs.filter((t) => !t.private && t.view && t.url && !t.error).slice(0, 6);
     sources = (await Promise.all(open.map((t) => pageSource(t, !ai.PROVIDERS[provider]?.local)))).filter(Boolean);
-    if (!sources.length) throw new Error('Нет открытых страниц, которые можно сравнить');
+    if (!sources.length) throw new Error(t('ai.notabs'));
   }
   return { q, provider, sources };
 }
@@ -426,6 +433,7 @@ function handle(channel, fn) {
 
 function registerIpc() {
   handle('state', () => publicState());
+  handle('i18n', () => ({ language: i18n.language(), languages: i18n.languages(), dictionary: i18n.dictionary() }));
   handle('address', (input) => {
     const cmd = commands.parse(input, settings);
     const tab = active();
@@ -456,12 +464,12 @@ function registerIpc() {
   handle('memory:search', (q, sinceDays) => store.search(String(q || ''), { sinceDays: Number(sinceDays) || 0 }));
   handle('memory:forget', (id) => { store.forget(Number(id)); update(); });
   handle('memory:forgetAll', async () => {
-    const { response } = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Отмена', 'Удалить всё'], defaultId: 0, cancelId: 0, message: 'Удалить всю память?', detail: 'Это действие нельзя отменить.' });
+    const { response } = await dialog.showMessageBox(win, { type: 'warning', buttons: [t('cancel'), t('delete.all')], defaultId: 0, cancelId: 0, message: t('mem.confirm'), detail: t('irreversible') });
     if (response !== 1) return false;
     store.forgetAll(); store.log('user', 'memory.forgetAll'); update(); return true;
   });
   handle('memory:export', async () => {
-    const { filePath } = await dialog.showSaveDialog(win, { defaultPath: 'izden-memory.json' });
+    const { filePath } = await dialog.showSaveDialog(win, { defaultPath: 'erkin-memory.json' });
     if (!filePath) return false;
     fs.writeFileSync(filePath, JSON.stringify(store.exportAll(), null, 2), { mode: 0o600 });
     store.log('user', 'memory.export'); return true;
@@ -480,12 +488,21 @@ function registerIpc() {
     return { ...rest, hasKey: Object.fromEntries(Object.keys(ai.PROVIDERS).map((p) => [p, Boolean(keys[p] || sessionKeys[p])])), providers: ai.PROVIDERS, version: app.getVersion() };
   });
   handle('settings:set', (patch) => {
-    const allowed = ['searchEngine', 'searxngUrl', 'memoryEnabled', 'retentionDays', 'excluded', 'blockTrackers', 'httpsOnly', 'provider', 'models', 'aiEnabled'];
+    const look = [settings.language, settings.theme].join();
+    const allowed = ['language', 'theme', 'searchEngine', 'searxngUrl', 'memoryEnabled', 'retentionDays', 'excluded', 'blockTrackers', 'httpsOnly', 'provider', 'models', 'aiEnabled'];
     for (const k of allowed) if (k in patch) settings[k] = patch[k];
     saveSettings();
     store.prune(settings.retentionDays);
     store.log('user', 'settings.change', Object.keys(patch).join(','));
     update();
+    if ([settings.language, settings.theme].join() !== look) {
+      applyLook();
+      buildMenu();
+      buildTray();
+      panelOpen = false;
+      win.webContents.once('did-finish-load', () => { update(); send('open-panel', 'settings'); });
+      setImmediate(() => win.webContents.reload());
+    }
   });
   handle('settings:key', (provider, key) => {
     if (!ai.PROVIDERS[provider]) return 'none';
@@ -509,25 +526,25 @@ function registerIpc() {
   handle('vault:capture', async () => {
     const wc = activePage(), url = wc.getURL();
     const found = await wc.executeJavaScriptInIsolatedWorld(999, [{ code: readScript }]);
-    if (!found?.password) throw new Error('Заполните логин и пароль на странице и нажмите ещё раз');
-    if (wc.getURL() !== url) throw new Error('Страница изменилась, повторите');
+    if (!found?.password) throw new Error(t('pw.fillfirst'));
+    if (wc.getURL() !== url) throw new Error(t('page.changed'));
     return vault.add(url, found.username, found.password);
   });
   handle('vault:fill', async (id) => {
     const cred = vault.get(Number(id));
     const wc = activePage();
     const wrong = () => originOf(wc.getURL()) !== cred?.origin;
-    if (!cred || wrong()) throw new Error('Этот пароль от другого сайта');
-    if (!await confirmOwner(`Подставить пароль для ${shield.hostOf(cred.origin)}`)) return false;
-    if (wrong()) throw new Error('Страница изменилась, пароль не подставлен');
+    if (!cred || wrong()) throw new Error(t('pw.othersite'));
+    if (!await confirmOwner(t('pw.confirm.fill', { site: shield.hostOf(cred.origin) }))) return false;
+    if (wrong()) throw new Error(t('pw.changednofill'));
     const ok = await wc.executeJavaScriptInIsolatedWorld(999, [{ code: fillScript(cred.username, vault.secret(cred.id)) }]);
-    if (!ok) throw new Error('На странице нет поля пароля');
+    if (!ok) throw new Error(t('pw.nofield'));
     store.log('user', 'password.fill', shield.hostOf(cred.origin));
     return true;
   });
   handle('vault:copy', async (id) => {
     const cred = vault.get(Number(id));
-    if (!cred || !await confirmOwner(`Скопировать пароль для ${shield.hostOf(cred.origin)}`)) return false;
+    if (!cred || !await confirmOwner(t('pw.confirm.copy', { site: shield.hostOf(cred.origin) }))) return false;
     const secret = vault.secret(cred.id);
     clipboard.writeText(secret);
     setTimeout(() => { if (clipboard.readText() === secret) clipboard.clear(); }, 30000);
@@ -550,7 +567,7 @@ function registerIpc() {
   handle('memory:proof', async (id) => {
     const proof = store.proof(Number(id));
     if (!proof) return false;
-    const { filePath } = await dialog.showSaveDialog(win, { defaultPath: `izden-proof-${proof.seq}.json` });
+    const { filePath } = await dialog.showSaveDialog(win, { defaultPath: `erkin-proof-${proof.seq}.json` });
     if (!filePath) return false;
     fs.writeFileSync(filePath, JSON.stringify(proof, null, 2), { mode: 0o600 });
     store.log('user', 'proof.export', String(proof.seq));
@@ -565,40 +582,40 @@ function buildMenu() {
   const isMac = process.platform === 'darwin';
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(isMac ? [{ role: 'appMenu' }] : []),
-    { label: 'Файл', submenu: [
-      { label: 'Новая вкладка', accelerator: 'CmdOrCtrl+T', click: () => { showWindow(); win.webContents.focus(); newTab(); } },
-      { label: 'Приватная вкладка', accelerator: 'CmdOrCtrl+Shift+N', click: () => { showWindow(); win.webContents.focus(); newTab(null, { private: true }); } },
-      { label: 'Вернуть закрытую вкладку', accelerator: 'CmdOrCtrl+Shift+T', click: () => { if (win) reopenTab(); } },
-      { label: 'Следующая вкладка', accelerator: 'Ctrl+Tab', click: () => { if (win) cycleTab(1); } },
-      { label: 'Предыдущая вкладка', accelerator: 'Ctrl+Shift+Tab', click: () => { if (win) cycleTab(-1); } },
-      ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ label: `Вкладка ${n}`, accelerator: `CmdOrCtrl+${n}`, visible: false,
+    { label: t('menu.file'), submenu: [
+      { label: t('tabs.new'), accelerator: 'CmdOrCtrl+T', click: () => { showWindow(); win.webContents.focus(); newTab(); } },
+      { label: t('tabs.private'), accelerator: 'CmdOrCtrl+Shift+N', click: () => { showWindow(); win.webContents.focus(); newTab(null, { private: true }); } },
+      { label: t('menu.reopen'), accelerator: 'CmdOrCtrl+Shift+T', click: () => { if (win) reopenTab(); } },
+      { label: t('menu.next'), accelerator: 'Ctrl+Tab', click: () => { if (win) cycleTab(1); } },
+      { label: t('menu.prev'), accelerator: 'Ctrl+Shift+Tab', click: () => { if (win) cycleTab(-1); } },
+      ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ label: t('menu.tabn', { n }), accelerator: `CmdOrCtrl+${n}`, visible: false,
         click: () => { if (win) selectIndex(n === 9 ? tabs.length - 1 : n - 1); } })),
-      { label: 'Печать…', accelerator: 'CmdOrCtrl+P', click: () => wc()?.print() },
-      { label: 'Закрыть вкладку', accelerator: 'CmdOrCtrl+W', click: () => { if (win) closeTab(activeId); } },
+      { label: t('menu.print'), accelerator: 'CmdOrCtrl+P', click: () => wc()?.print() },
+      { label: t('tabs.close'), accelerator: 'CmdOrCtrl+W', click: () => { if (win) closeTab(activeId); } },
       { type: 'separator' }, isMac ? { role: 'close', accelerator: 'CmdOrCtrl+Shift+W' } : { role: 'quit' },
     ] },
-    { role: 'editMenu' },
-    { label: 'Вид', submenu: [
-      { label: 'Адресная строка', accelerator: 'CmdOrCtrl+L', click: ui('focus-address') },
-      { label: 'Найти на странице', accelerator: 'CmdOrCtrl+F', click: ui('open-find') },
-      { label: 'Панель AI', accelerator: 'CmdOrCtrl+J', click: ui('open-panel', 'ai') },
-      { label: 'Память', accelerator: 'CmdOrCtrl+Y', click: ui('open-panel', 'memory') },
-      { label: 'Обновить', accelerator: 'CmdOrCtrl+R', click: () => wc()?.reload() },
-      { label: 'Назад', accelerator: 'CmdOrCtrl+[', click: () => wc()?.navigationHistory.goBack() },
-      { label: 'Вперёд', accelerator: 'CmdOrCtrl+]', click: () => wc()?.navigationHistory.goForward() },
-      { label: 'Увеличить', accelerator: 'CmdOrCtrl+=', click: () => wc()?.setZoomLevel(wc().getZoomLevel() + 0.5) },
-      { label: 'Уменьшить', accelerator: 'CmdOrCtrl+-', click: () => wc()?.setZoomLevel(wc().getZoomLevel() - 0.5) },
-      { label: 'Обычный размер', accelerator: 'CmdOrCtrl+0', click: () => wc()?.setZoomLevel(0) },
+    { role: 'editMenu', label: t('menu.edit') },
+    { label: t('menu.view'), submenu: [
+      { label: t('menu.addressbar'), accelerator: 'CmdOrCtrl+L', click: ui('focus-address') },
+      { label: t('find'), accelerator: 'CmdOrCtrl+F', click: ui('open-find') },
+      { label: t('ai.panel'), accelerator: 'CmdOrCtrl+J', click: ui('open-panel', 'ai') },
+      { label: t('nav.memory'), accelerator: 'CmdOrCtrl+Y', click: ui('open-panel', 'memory') },
+      { label: t('reload'), accelerator: 'CmdOrCtrl+R', click: () => wc()?.reload() },
+      { label: t('back'), accelerator: 'CmdOrCtrl+[', click: () => wc()?.navigationHistory.goBack() },
+      { label: t('forward'), accelerator: 'CmdOrCtrl+]', click: () => wc()?.navigationHistory.goForward() },
+      { label: t('zoom.in'), accelerator: 'CmdOrCtrl+=', click: () => wc()?.setZoomLevel(wc().getZoomLevel() + 0.5) },
+      { label: t('zoom.out'), accelerator: 'CmdOrCtrl+-', click: () => wc()?.setZoomLevel(wc().getZoomLevel() - 0.5) },
+      { label: t('zoom.reset'), accelerator: 'CmdOrCtrl+0', click: () => wc()?.setZoomLevel(0) },
       { role: 'togglefullscreen' },
     ] },
-    { role: 'windowMenu' },
-    { label: 'Справка', submenu: [
-      { label: 'Сделать браузером по умолчанию', click: () => { app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); } },
+    { role: 'windowMenu', label: t('menu.window') },
+    { label: t('menu.help'), submenu: [
+      { label: t('menu.default'), click: () => { app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); } },
     ] },
   ]));
 }
 
-// ссылки из других приложений (когда Izden выбран браузером по умолчанию)
+// ссылки из других приложений (когда Erkin выбран браузером по умолчанию)
 const pending = [];
 app.on('open-url', (e, url) => {
   e.preventDefault();
@@ -608,14 +625,23 @@ app.on('open-url', (e, url) => {
   newTab(url);
 });
 
+function buildTray() {
+  try {
+    tray ||= new Tray(nativeImage.createFromPath(path.join(__dirname, '..', 'renderer', 'tray.png')));
+    tray.setToolTip(t('tray.tip'));
+    tray.setContextMenu(Menu.buildFromTemplate([{ label: t('tray.open'), click: showWindow }, { label: t('quit'), click: () => app.quit() }]));
+  } catch (e) { console.error('tray', e.message); }
+}
+
 app.whenReady().then(() => {
   fs.mkdirSync(app.getPath('userData'), { recursive: true });
   settings = loadSettings();
-  store = new Store(file('izden.db'));
+  applyLook();
+  store = new Store(file('erkin.db'));
   store.prune(settings.retentionDays);
   const restore = [...settings.session];
   for (const url of restore.length ? restore : ['']) {
-    tabs.push({ id: nextId++, title: url ? shield.hostOf(url) : 'Новая вкладка', url, loading: false, private: false, view: null, error: null });
+    tabs.push({ id: nextId++, title: url ? shield.hostOf(url) : t('tabs.new'), url, loading: false, private: false, view: null, error: null });
   }
   activeId = (tabs[settings.activeIndex] || tabs[0]).id;
   vault = new Vault(store, {
@@ -624,14 +650,11 @@ app.whenReady().then(() => {
     decrypt: (data) => safeStorage.decryptString(Buffer.from(data, 'base64')),
   });
   registerIpc();
+  nativeTheme.on('updated', () => store && send('state', publicState()));
   buildMenu();
   createWindow();
   pending.splice(0).forEach((url) => newTab(url));
-  try {
-    tray = new Tray(nativeImage.createFromPath(path.join(__dirname, '..', 'renderer', 'tray.png')));
-    tray.setToolTip('Izden — агенты работают');
-    tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Открыть Izden', click: showWindow }, { label: 'Выйти', click: () => app.quit() }]));
-  } catch (e) { console.error('tray', e.message); }
+  buildTray();
   setInterval(tick, 60000);
   setTimeout(tick, 5000);
 });

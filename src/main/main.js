@@ -7,6 +7,7 @@ const agents = require('../core/agents');
 const ai = require('../core/ai');
 const commands = require('../core/commands');
 const shield = require('../core/shield');
+const skills = require('../core/skills');
 
 if (process.env.IZDEN_USER_DATA) app.setPath('userData', process.env.IZDEN_USER_DATA);
 if (!app.requestSingleInstanceLock()) app.exit(0);
@@ -17,6 +18,7 @@ const closed = []; // недавно закрытые обычные вклад�
 let tabs = [], activeId = null, nextId = 1, panelOpen = false;
 const sessionKeys = {}; // если системное шифрование недоступно, ключ живёт только до выхода
 const running = new Set();
+const warned = new Set();
 let blocked = 0;
 
 const DEFAULTS = {
@@ -182,6 +184,13 @@ function ensureView(tab) {
   wc.on('did-navigate', (_e, url) => {
     if (shield.hostOf(url) !== shield.hostOf(tab.url)) tab.favicon = null;
     tab.url = url; tab.error = null; update();
+    const fake = shield.lookalike(url);
+    if (fake && !warned.has(fake)) {
+      warned.add(fake);
+      store.log('shield', 'lookalike', fake);
+      dialog.showMessageBox(win, { type: 'warning', message: 'Адрес может подделывать другой сайт',
+        detail: `В адресе «${fake}» смешаны похожие буквы разных алфавитов. Не вводите здесь пароли и данные карт.` });
+    }
   });
   wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) { tab.url = url; update(); setTimeout(() => capture(tab), 1500); } });
   wc.on('did-finish-load', () => setTimeout(() => capture(tab), 800));
@@ -313,7 +322,13 @@ async function tick() {
   for (const a of agents.dueAgents(store)) await runOne(a).catch((e) => console.error('agent', e.message));
 }
 
-async function askAi({ question, scope }) {
+async function pageSource(tab, cloud) {
+  if (cloud && shield.isExcludedFromMemory(tab.url, settings.excluded)) return null;
+  const text = await tab.view.webContents.executeJavaScriptInIsolatedWorld(999, [{ code: "(document.body?.innerText || '').slice(0, 24000)" }]);
+  return { url: shield.cleanUrl(tab.url), text };
+}
+
+async function gather({ question, scope }) {
   const q = String(question || '').trim();
   if (!q) throw new Error('Напишите вопрос');
   const tab = active();
@@ -325,12 +340,21 @@ async function askAi({ question, scope }) {
     sources = store.search(q, { limit: 6 }).map((r) => ({ url: r.url, date: r.last_seen, text: store.getPage(r.id).text }));
     if (!sources.length) throw new Error('В памяти пока нет страниц по этому запросу');
   } else if (scope === 'page' && tab?.view && tab.url && !tab.error) {
-    if (!ai.PROVIDERS[provider]?.local && shield.isExcludedFromMemory(tab.url, settings.excluded)) {
-      throw new Error('Этот сайт в защищённом списке: его содержимое не отправляется в облачные модели. Используйте Ollama.');
-    }
-    const text = await tab.view.webContents.executeJavaScriptInIsolatedWorld(999, [{ code: "(document.body?.innerText || '').slice(0, 24000)" }]);
-    sources = [{ url: shield.cleanUrl(tab.url), text }];
+    const source = await pageSource(tab, !ai.PROVIDERS[provider]?.local);
+    if (!source) throw new Error('Этот сайт в защищённом списке: его содержимое не отправляется в облачные модели. Используйте Ollama.');
+    sources = [source];
+  } else if (scope === 'tabs') {
+    // приватные и защищённые вкладки в сравнение не попадают
+    const open = tabs.filter((t) => !t.private && t.view && t.url && !t.error).slice(0, 6);
+    sources = (await Promise.all(open.map((t) => pageSource(t, !ai.PROVIDERS[provider]?.local)))).filter(Boolean);
+    if (!sources.length) throw new Error('Нет открытых страниц, которые можно сравнить');
   }
+  return { q, provider, sources };
+}
+
+async function askAi(req) {
+  const { scope } = req;
+  const { q, provider, sources } = await gather(req);
   const res = await ai.ask({ provider, key: getKey(provider), model: settings.models[provider], question: q, sources });
   store.log('ai', 'request', `${provider} ${settings.models[provider]} scope=${scope} chars=${res.chars} masked=${JSON.stringify(res.masked)}`);
   return { answer: res.answer, masked: res.masked, sources: sources.map((s) => s.url), provider };
@@ -420,6 +444,22 @@ function registerIpc() {
   });
   handle('ai:models', (provider) => ai.listModels(provider, getKey(provider)));
   handle('ai:ask', (req) => askAi(req));
+  handle('ai:preview', async (req) => {
+    const { q, provider, sources } = await gather(req);
+    const p = ai.prepare(provider, q, sources);
+    return { system: ai.SYSTEM, prompt: p.prompt, masked: p.counts, local: p.local, provider };
+  });
+  handle('skills', () => skills.load(file('skills')));
+  handle('audit:verify', () => store.verifyChain());
+  handle('memory:proof', async (id) => {
+    const proof = store.proof(Number(id));
+    if (!proof) return false;
+    const { filePath } = await dialog.showSaveDialog(win, { defaultPath: `izden-proof-${proof.seq}.json` });
+    if (!filePath) return false;
+    fs.writeFileSync(filePath, JSON.stringify(proof, null, 2), { mode: 0o600 });
+    store.log('user', 'proof.export', String(proof.seq));
+    return true;
+  });
   handle('audit', () => store.auditLog(100));
 }
 

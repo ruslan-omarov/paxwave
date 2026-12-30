@@ -24,7 +24,7 @@ jobs:
       - run: npm run ${{ matrix.script }}
       - uses: actions/upload-artifact@v4
         with:
-          name: erkin-${{ matrix.os }}
+          name: paxwave-${{ matrix.os }}
           path: |
             dist/*.dmg
             dist/*.zip
@@ -41,7 +41,7 @@ jobs:
         with: { path: dist, merge-multiple: true }
       - run: |
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Erkin $GITHUB_REF_NAME" --generate-notes --prerelease
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Paxwave $GITHUB_REF_NAME" --generate-notes --prerelease
           gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
         env:
           GH_TOKEN: ${{ github.token }}

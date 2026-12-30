@@ -124,3 +124,21 @@ test('поддельные адреса и пользовательские на
   assert.ok(list.some((x) => x.id === 'user:ok'));
   assert.ok(!list.some((x) => x.id === 'user:bad'));
 });
+
+test('пароли: только https, в базе только шифр, в экспорт не попадают', () => {
+  const { Vault } = require('../src/core/vault');
+  const s = new Store();
+  const crypt = { available: () => true, encrypt: (t) => Buffer.from(t).reverse().toString('base64'), decrypt: (d) => Buffer.from(d, 'base64').reverse().toString() };
+  const v = new Vault(s, crypt);
+  assert.throws(() => v.add('http://v.com/login', 'u', 'p'), /https/);
+  assert.throws(() => new Vault(s, { ...crypt, available: () => false }).add('https://v.com', 'u', 'p'), /недоступно/);
+  v.add('https://v.com/login?x=1', 'u', 'test-pass-123');
+  v.add('https://v.com/', 'u', 'test-pass-456');
+  const [row] = v.list();
+  assert.deepStrictEqual([v.list().length, row.origin, row.secret], [1, 'https://v.com', undefined]);
+  assert.strictEqual(v.secret(row.id), 'test-pass-456');
+  const dump = JSON.stringify([s.q('SELECT * FROM credentials').all(), s.exportAll(), s.auditLog()]);
+  assert.ok(!dump.includes('test-pass'));
+  v.remove(row.id);
+  assert.strictEqual(v.list().length, 0);
+});

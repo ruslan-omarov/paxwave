@@ -9,6 +9,7 @@ const assert = require('node:assert');
 
 const FAKE_KEY = ['sk', 'ant', 'api03', 'abcdefghijklmnopqrstuvwxyz'].join('-');
 const pages = {
+  '/signin': '<title>Тестовый вход</title><form><input id="u" type="text"><input id="p" type="password"></form>',
   '/': `<title>GPU для банков</title><h1>GPU для банков Казахстана</h1><p>Контакт: sales@vendor.kz, ключ ${FAKE_KEY}</p><a href="/two">дальше</a>`,
   '/two': '<title>Вторая страница</title><p>Резервное копирование HYCU</p>',
   '/login': '<title>Вход</title><p>секретный кабинет</p><input type="password">',
@@ -22,7 +23,7 @@ async function until(fn, label, ms = 15000) {
 }
 
 (async () => {
-  const server = http.createServer((q, s) => { s.writeHead(pages[q.url] ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' }); s.end(pages[q.url] || 'нет'); });
+  const server = http.createServer((q, s) => { if (q.url === '/file') { s.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="report.txt"' }); return s.end('отчёт'); } s.writeHead(pages[q.url] ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' }); s.end(pages[q.url] || 'нет'); });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'izden-'));
@@ -128,6 +129,45 @@ async function until(fn, label, ms = 15000) {
   assert.match(await ui.locator('#answer').innerText(), /модель|ключ/i);
   step('AI без настройки сообщает, чего не хватает');
 
+  // пароли: на тестовой странице входа этого же приложения, тестовыми значениями
+  await app.evaluate(({ safeStorage, dialog }) => {
+    safeStorage.isEncryptionAvailable = () => true;
+    safeStorage.getSelectedStorageBackend = () => 'test';
+    safeStorage.encryptString = (t) => Buffer.from(t).reverse();
+    safeStorage.decryptString = (b) => Buffer.from(b).reverse().toString();
+    dialog.showMessageBox = async () => ({ response: 1 });
+  });
+  const inPage = (code) => app.evaluate(({ webContents }, c) => webContents.getAllWebContents().find((w) => w.getURL().endsWith('/signin')).executeJavaScript(c), code);
+  await call('tab:open', base + '/signin');
+  await sleep(1500);
+  await inPage("document.querySelector('#u').value='tester'; document.querySelector('#p').value='test-pass-123'");
+  await call('vault:capture');
+  const saved = (await call('vault:list')).items[0];
+  assert.deepStrictEqual([saved.username, saved.here], ['tester', true]);
+  await inPage("document.querySelector('#u').value=''; document.querySelector('#p').value=''");
+  await call('vault:fill', saved.id);
+  assert.strictEqual(await inPage("document.querySelector('#u').value + ':' + document.querySelector('#p').value"), 'tester:test-pass-123');
+  await call('tab:open', base.replace('127.0.0.1', 'localhost') + '/two');
+  await sleep(1500);
+  await assert.rejects(() => call('vault:fill', saved.id), /другого сайта/);
+  step('пароль сохраняется, подставляется и не выдаётся другому сайту');
+
+  // загрузка файла
+  const target = path.join(dir, 'report.txt');
+  await app.evaluate(({ session }, p) => session.fromPartition('persist:web').on('will-download', (_e, item) => item.setSavePath(p)), target);
+  await call('address', base + '/file');
+  await until(async () => (await call('downloads:list'))[0]?.state === 'completed', 'загрузка');
+  assert.strictEqual(fs.readFileSync(target, 'utf8'), 'отчёт');
+  step('файл скачивается и виден в загрузках');
+
+  await call('settings:set', { aiEnabled: false });
+  await assert.rejects(() => call('ai:ask', { question: 'x', scope: 'none' }), /выключен/);
+  await call('settings:set', { aiEnabled: true });
+  step('AI выключается полностью');
+
+  await ui.click('nav [data-panel=passwords]');
+  await ui.waitForSelector('#vaultlist .card');
+  await shot('07-passwords');
   await ui.click('#panelclose');
   const before = (await call('state')).tabs.length;
   await call('tab:new', false);

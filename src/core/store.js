@@ -36,6 +36,7 @@ class Store {
       CREATE TABLE IF NOT EXISTS snapshots(agent_id INTEGER, url TEXT, hash TEXT, text TEXT, PRIMARY KEY(agent_id, url));
       CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, agent_id INTEGER, ts INTEGER, url TEXT,
         status TEXT, added TEXT, removed TEXT);
+      CREATE TABLE IF NOT EXISTS versions(page_id INTEGER, ts INTEGER, text TEXT);
       CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts INTEGER, actor TEXT, action TEXT, detail TEXT, seq INTEGER);
       CREATE TABLE IF NOT EXISTS chain(seq INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, data_hash TEXT, prev TEXT, hash TEXT);
       CREATE TABLE IF NOT EXISTS proofs(seq INTEGER PRIMARY KEY, page_id INTEGER, content_hash TEXT, salt TEXT);
@@ -52,13 +53,18 @@ class Store {
     const head = mask(String(title || clean).slice(0, 500), ALWAYS).text;
     if (!body.trim()) return { saved: false, reason: 'empty' };
     const hash = sha(body);
-    const old = this.q('SELECT id, hash FROM pages WHERE url = ?').get(clean);
+    const old = this.q('SELECT id, hash, text, last_seen FROM pages WHERE url = ?').get(clean);
     let id;
     if (old) {
       id = old.id;
       this.q('UPDATE pages SET title=?, text=?, hash=?, last_seen=?, visits=visits+1, changes=changes+? WHERE id=?')
         .run(head, body, hash, now, old.hash === hash ? 0 : 1, id);
       this.q('DELETE FROM pages_fts WHERE rowid=?').run(id);
+      if (old.hash !== hash) {
+        // машина времени: храним до десяти прежних редакций страницы
+        this.q('INSERT INTO versions(page_id, ts, text) VALUES(?,?,?)').run(id, old.last_seen, old.text);
+        this.q('DELETE FROM versions WHERE page_id=? AND rowid NOT IN (SELECT rowid FROM versions WHERE page_id=? ORDER BY rowid DESC LIMIT 10)').run(id, id);
+      }
     } else {
       id = this.q('INSERT INTO pages(url, domain, title, text, hash, first_seen, last_seen) VALUES(?,?,?,?,?,?,?)')
         .run(clean, hostOf(clean), head, body, hash, now, now).lastInsertRowid;
@@ -87,12 +93,21 @@ class Store {
     return strict.length ? strict : run(ftsQuery(query, ' OR '));
   }
 
+  // чем нынешняя редакция отличается от предыдущей
+  lastChange(id) {
+    const now = this.getPage(id), before = this.q('SELECT ts, text FROM versions WHERE page_id=? ORDER BY rowid DESC LIMIT 1').get(id);
+    if (!now || !before) return null;
+    const a = new Set(before.text.split('\n')), b = new Set(now.text.split('\n'));
+    return { since: before.ts, added: [...b].filter((l) => !a.has(l)).slice(0, 40), removed: [...a].filter((l) => !b.has(l)).slice(0, 40) };
+  }
+
   getPage(id) { return this.q('SELECT * FROM pages WHERE id=?').get(id); }
 
   forget(id) {
     this.q('DELETE FROM pages_fts WHERE rowid=?').run(id);
     this.q('DELETE FROM pages WHERE id=?').run(id);
     this.q('DELETE FROM proofs WHERE page_id=?').run(id);
+    this.q('DELETE FROM versions WHERE page_id=?').run(id);
   }
 
   forgetDomain(domain) {
@@ -101,7 +116,7 @@ class Store {
     return ids.length;
   }
 
-  forgetAll() { this.db.exec('DELETE FROM pages_fts; DELETE FROM pages; DELETE FROM proofs; VACUUM;'); }
+  forgetAll() { this.db.exec('DELETE FROM pages_fts; DELETE FROM pages; DELETE FROM proofs; DELETE FROM versions; VACUUM;'); }
 
   prune(days, now = Date.now()) {
     if (!days) return 0;

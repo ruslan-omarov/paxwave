@@ -1,5 +1,7 @@
 'use strict';
+const path = require('node:path');
 const test = require('node:test');
+const fs = require('node:fs');
 const assert = require('node:assert');
 const { mask, unmask, validIin } = require('../src/core/pii');
 const shield = require('../src/core/shield');
@@ -18,6 +20,7 @@ function makeIin(base = '90010130012') {
   return makeIin(String(Number(base) + 1).padStart(11, '0'));
 }
 
+require('../src/core/i18n').setLanguage('ru');
 test('маскирование: почта, телефон, карта, ИИН, ключи, пароль', () => {
   const iin = makeIin();
   const src = `a@b.kz +7 701 123 45 67 4111 1111 1111 1111 ${iin} ${FAKE_KEY} password: qwerty12345`;
@@ -141,4 +144,16 @@ test('пароли: только https, в базе только шифр, в э
   assert.ok(!dump.includes('test-pass'));
   v.remove(row.id);
   assert.strictEqual(v.list().length, 0);
+});
+
+test('языки: во всех словарях одни и те же ключи и подстановки', () => {
+  const dir = path.join(__dirname, '..', 'src', 'locales');
+  const read = (f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+  const en = read('en.json');
+  const marks = (s) => (s.match(/\{\w+\}/g) || []).sort().join();
+  for (const f of fs.readdirSync(dir)) {
+    const d = read(f);
+    assert.deepStrictEqual(Object.keys(d).sort(), Object.keys(en).sort(), f);
+    for (const k of Object.keys(en)) assert.strictEqual(marks(d[k]), marks(en[k]), `${f}: ${k}`);
+  }
 });

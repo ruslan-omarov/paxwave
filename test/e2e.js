@@ -13,7 +13,7 @@ const pages = {
   '/': `<title>GPU для банков</title><h1>GPU для банков Казахстана</h1><p>Контакт: sales@vendor.kz, ключ ${FAKE_KEY}</p><a href="/two">дальше</a>`,
   '/two': '<title>Вторая страница</title><p>Резервное копирование HYCU</p>',
   '/login': '<title>Вход</title><p>секретный кабинет</p><input type="password">',
-  '/evil': '<title><img src=x onerror=alert(1)></title><p>evil</p><script>document.title="<b>x</b>"; window.probe=typeof require+typeof process+typeof window.izden</script>',
+  '/evil': '<title><img src=x onerror=alert(1)></title><p>evil</p><script>document.title="<b>x</b>"; window.probe=typeof require+typeof process+typeof window.erkin</script>',
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(fn, label, ms = 15000) {
@@ -26,10 +26,11 @@ async function until(fn, label, ms = 15000) {
   const server = http.createServer((q, s) => { if (q.url === '/file') { s.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="report.txt"' }); return s.end('отчёт'); } s.writeHead(pages[q.url] ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' }); s.end(pages[q.url] || 'нет'); });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'izden-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'erkin-'));
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ language: 'ru', theme: process.env.THEME || 'light' }));
   const root = path.join(__dirname, '..');
   const extra = process.getuid?.() === 0 ? ['--no-sandbox'] : [];
-  const launch = () => _electron.launch({ args: [...extra, root], env: { ...process.env, IZDEN_USER_DATA: dir } });
+  const launch = () => _electron.launch({ args: [...extra, root], env: { ...process.env, ERKIN_USER_DATA: dir } });
   const shots = process.env.SHOTS;
   let app = await launch();
   let ui = await app.firstWindow();
@@ -37,7 +38,7 @@ async function until(fn, label, ms = 15000) {
   ui.on('pageerror', (e) => errors.push(e.message));
   ui.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await ui.waitForSelector('#address');
-  const call = (...a) => ui.evaluate((x) => window.izden.call(...x), a);
+  const call = (...a) => ui.evaluate((x) => window.erkin.call(...x), a);
   const go = async (v) => { await ui.fill('#address', v); await ui.press('#address', 'Enter'); };
   const shot = async (name) => {
     if (!shots) return;
@@ -190,15 +191,28 @@ async function until(fn, label, ms = 15000) {
   app = await launch();
   ui = await app.firstWindow();
   await ui.waitForSelector('#address');
-  st = await until(async () => { const s = await ui.evaluate(() => window.izden.call('state')); return s.memory.pages >= 2 && s; }, 'перезапуск');
+  st = await until(async () => { const s = await ui.evaluate(() => window.erkin.call('state')); return s.memory.pages >= 2 && s; }, 'перезапуск');
   assert.ok(st.tabs.every((t) => !t.private));
   assert.strictEqual(st.bookmarks.length, 1);
   assert.strictEqual(st.tabs.find((t) => t.id === st.activeId).url, activeUrl);
   step('после перезапуска вкладки, память и избранное на месте, приватная вкладка не восстановлена');
   const sleeping = st.tabs.find((t) => t.id !== st.activeId && t.url);
-  await ui.evaluate((id) => window.izden.call('tab:select', id), sleeping.id);
+  await ui.evaluate((id) => window.erkin.call('tab:select', id), sleeping.id);
   await until(() => app.evaluate(({ webContents }, url) => webContents.getAllWebContents().some((w) => w.getURL() === url), sleeping.url), 'фоновая вкладка загрузилась');
   step('восстановленная фоновая вкладка загружается при переключении');
+  await ui.click('nav [data-panel=settings]');
+  await ui.waitForSelector('#language');
+  for (const [code, word] of [['en', 'Settings'], ['kk', 'Баптаулар'], ['tr', 'Ayarlar'], ['es', 'Ajustes'], ['zh', '设置'], ['ru', 'Настройки']]) {
+    await ui.selectOption('#language', code);
+    await until(async () => (await ui.locator('#paneltitle').innerText()) === word && (await ui.locator('nav [data-panel=settings] .label').innerText()) === word, 'язык ' + code);
+    if (code === 'en' || code === 'kk' || code === 'zh') await shot('08-' + code);
+  }
+  await ui.selectOption('#theme', 'dark');
+  await until(async () => (await ui.locator('#theme').inputValue()) === 'dark' && (await ui.locator('#paneltitle').innerText()) === 'Настройки', 'тёмная тема');
+  await ui.click('#panelclose');
+  await ui.click('#newtab');
+  await shot('09-dark');
+  step('язык и тема переключаются в настройках');
   await app.close();
 
   server.close();

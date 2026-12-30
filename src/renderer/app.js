@@ -219,7 +219,7 @@ async function aiPanel(body, preset = {}) {
   const cfg = await call('settings:get');
   const q = h('textarea', { rows: 4, id: 'question', placeholder: 'Например: какие здесь сроки и цены?', value: preset.question || '' });
   const scope = h('select', { id: 'scope' }, h('option', { value: 'page' }, 'Про открытую страницу'),
-    h('option', { value: 'memory' }, 'По моей памяти'), h('option', { value: 'none' }, 'Без контекста'));
+    h('option', { value: 'tabs' }, 'Сравнить открытые вкладки'), h('option', { value: 'memory' }, 'По моей памяти'), h('option', { value: 'none' }, 'Без контекста'));
   scope.value = preset.scope || 'page';
   const out = h('div', { id: 'answer' });
   const btn = h('button', { className: 'primary', title: isMac ? '⌘↩' : 'Ctrl+Enter' }, 'Спросить');
@@ -236,13 +236,29 @@ async function aiPanel(body, preset = {}) {
     btn.disabled = false;
   };
   btn.addEventListener('click', go);
+  const list = await call('skills');
+  const skill = h('select', { id: 'skill' }, h('option', { value: '' }, 'Свой вопрос'), ...list.map((s) => h('option', { value: s.id }, s.title)));
+  skill.addEventListener('change', () => {
+    const s = list.find((x) => x.id === skill.value);
+    if (s) { q.value = s.prompt; scope.value = s.scope; }
+  });
+  // «стекло данных»: показываем ровно то, что получит модель
+  const peek = h('button', { id: 'peek', onclick: async () => {
+    try {
+      const p = await call('ai:preview', { question: q.value, scope: scope.value });
+      const hidden = Object.entries(p.masked).map(([k, v]) => `${k}: ${v}`).join(', ');
+      out.replaceChildren(h('p', { className: 'muted' }, p.local ? 'Локальная модель: данные не покидают компьютер.'
+        : `Уйдёт в ${cfg.providers[p.provider].label}. Скрыто: ${hidden || 'ничего'}`),
+      h('div', { className: 'card' }, h('pre', {}, `${p.system}\n\n${p.prompt}`)));
+    } catch (e) { out.replaceChildren(h('div', { className: 'card' }, errorText(e))); }
+  } }, 'Что уйдёт в модель?');
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !btn.disabled) { e.preventDefault(); go(); } });
   const isPrivate = state.tabs.find((t) => t.id === state.activeId)?.private;
   const model = cfg.models[cfg.provider];
   body.append(h('p', { className: 'muted' }, isPrivate ? 'Приватная вкладка: отвечает только локальная модель.'
     : model ? `Модель: ${cfg.providers[cfg.provider].label} ${model}` : 'Модель не выбрана. ',
   !isPrivate && !model && h('button', { className: 'linkbtn', onclick: () => openPanel('settings') }, 'Открыть настройки')),
-  field('Где искать ответ', scope), field('Вопрос', q), btn, out);
+  field('Навык', skill), field('Где искать ответ', scope), field('Вопрос', q), h('div', { className: 'row' }, btn, peek), out);
   if (!preset.question) q.focus();
   if (preset.question) go();
 }
@@ -260,7 +276,8 @@ async function memoryPanel(body, query = '') {
       link(r.url, r.title),
       h('div', { className: 'muted' }, `${r.domain}, ${plural(r.visits, 'визит', 'визита', 'визитов')} с ${fmt(r.first_seen)}${r.changes ? `, менялась ${plural(r.changes, 'раз', 'раза', 'раз')}` : ''}`),
       h('div', { className: 'snippet' }, r.snippet),
-      h('div', { className: 'row' }, h('button', { onclick: async () => { await call('memory:forget', r.id); load(); } }, 'Забыть')))) : [h('p', { className: 'muted' }, input.value.trim() ? 'Ничего не нашлось. Попробуйте другие слова или период.' : 'Здесь появятся страницы, которые вы откроете.')]));
+      h('div', { className: 'row' }, h('button', { onclick: async () => { await call('memory:forget', r.id); load(); } }, 'Забыть'),
+        h('button', { title: 'Файл с отпечатком: что было на странице и когда', onclick: () => call('memory:proof', r.id) }, 'Доказательство')))) : [h('p', { className: 'muted' }, input.value.trim() ? 'Ничего не нашлось. Попробуйте другие слова или период.' : 'Здесь появятся страницы, которые вы откроете.')]));
   };
   input.addEventListener('input', load);
   since.addEventListener('change', load);
@@ -308,6 +325,7 @@ async function shieldPanel(body) {
   const excluded = h('textarea', { rows: 8, spellcheck: false, value: cfg.excluded.join('\n') });
   const msg = h('p', { className: 'muted', role: 'status' });
   const log = await call('audit');
+  const verdict = h('p', { className: 'muted', id: 'verdict', role: 'status' });
   body.append(toggle('memoryEnabled', 'Запоминать страницы', 'Кроме приватных вкладок и страниц с паролем'),
     toggle('blockTrackers', 'Блокировать трекеры', `С момента запуска заблокировано: ${state.blocked || 0}`),
     toggle('httpsOnly', 'Только HTTPS', 'Незащищённые адреса открываются по HTTPS'),
@@ -319,6 +337,11 @@ async function shieldPanel(body) {
       msg.textContent = 'Список сохранён.';
     } }, 'Сохранить список'), msg,
     h('h3', {}, 'Журнал действий'),
+    h('p', { className: 'muted' }, 'Каждая запись связана с предыдущей хешем, как в блокчейне: правка задним числом будет видна.'),
+    h('div', { className: 'row' }, h('button', { id: 'verify', onclick: async () => {
+      const r = await call('audit:verify');
+      verdict.textContent = r.ok ? `Цепочка цела: ${r.count} записей. Отпечаток: ${r.head.slice(0, 16)}…` : `Нарушена на записи ${r.brokenAt}.`;
+    } }, 'Проверить целостность')), verdict,
     ...(log.length ? log.map((r) => h('div', { className: 'logrow' }, h('b', {}, `${r.actor} ${r.action}`), ` ${r.detail}`, h('div', {}, fmt(r.ts)))) : [h('p', { className: 'muted' }, 'Записей пока нет.')]));
 }
 

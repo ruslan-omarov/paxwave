@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, WebContentsView, ipcMain, safeStorage, session, Menu, Tray, Notification, dialog, nativeImage, clipboard, nativeTheme } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, safeStorage, session, Menu, Tray, Notification, dialog, nativeImage, clipboard, nativeTheme, shell, systemPreferences } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { Store } = require('../core/store');
@@ -8,23 +8,26 @@ const ai = require('../core/ai');
 const commands = require('../core/commands');
 const shield = require('../core/shield');
 const skills = require('../core/skills');
+const { Vault, originOf, readScript, fillScript } = require('../core/vault');
 
 if (process.env.IZDEN_USER_DATA) app.setPath('userData', process.env.IZDEN_USER_DATA);
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
 const TOOLBAR = 52, SIDEBAR = 230, PANEL = 380;
-let win, store, tray, settings, quitting = false;
+let win, store, vault, tray, settings, quitting = false;
 const closed = []; // недавно закрытые обычные вкладки
 let tabs = [], activeId = null, nextId = 1, panelOpen = false;
 const sessionKeys = {}; // если системное шифрование недоступно, ключ живёт только до выхода
 const running = new Set();
 const warned = new Set();
+const downloads = []; // только за этот запуск
+let nextDownload = 1;
 let blocked = 0;
 
 const DEFAULTS = {
   searchEngine: 'duckduckgo', searxngUrl: '', memoryEnabled: true, retentionDays: 365,
   excluded: shield.DEFAULT_EXCLUDED, blockTrackers: true, httpsOnly: true,
-  provider: 'anthropic', models: {}, keys: {}, session: [], activeIndex: 0,
+  provider: 'anthropic', models: {}, aiEnabled: true, permissions: {}, keys: {}, session: [], activeIndex: 0,
 };
 
 const file = (name) => path.join(app.getPath('userData'), name);
@@ -60,6 +63,7 @@ function publicState() {
       canForward: Boolean(t.view?.webContents.navigationHistory.canGoForward()) })),
     bookmarks: store.bookmarks(),
     memory: { ...store.stats(), enabled: settings.memoryEnabled },
+    aiEnabled: settings.aiEnabled,
   };
 }
 
@@ -93,12 +97,40 @@ function hardenSession(ses) {
   if (hardened.has(ses)) return;
   hardened.add(ses);
   const allowed = new Set(['fullscreen', 'clipboard-sanitized-write']);
-  ses.setPermissionRequestHandler((wc, permission, cb) => {
-    const ok = allowed.has(permission);
-    if (!ok) store.log('shield', 'permission.deny', `${permission} ${shield.hostOf(wc.getURL())}`);
+  const ask = { media: 'камеру или микрофон', geolocation: 'ваше местоположение', notifications: 'уведомления' };
+  const temporary = {}; // решения приватных вкладок не сохраняются
+  const decisions = () => (ses.isPersistent() ? settings.permissions : temporary);
+  ses.setPermissionRequestHandler(async (wc, permission, cb, details) => {
+    if (allowed.has(permission)) return cb(true);
+    const origin = originOf(details.requestingUrl || wc.getURL());
+    // спрашиваем только за сам сайт, не за встроенные в него чужие фреймы
+    if (!ask[permission] || !origin || details.isMainFrame === false) {
+      store.log('shield', 'permission.deny', `${permission} ${shield.hostOf(wc.getURL())}`);
+      return cb(false);
+    }
+    let ok = decisions()[origin]?.[permission];
+    if (ok === undefined) {
+      const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: ['Запретить', 'Разрешить'], defaultId: 0, cancelId: 0,
+        message: `Разрешить ${shield.hostOf(origin)} использовать ${ask[permission]}?` });
+      ok = response === 1;
+      (decisions()[origin] ||= {})[permission] = ok;
+      saveSettings();
+      store.log('user', ok ? 'permission.allow' : 'permission.deny', `${permission} ${shield.hostOf(origin)}`);
+    }
     cb(ok);
   });
-  ses.setPermissionCheckHandler((_wc, permission) => allowed.has(permission));
+  ses.setPermissionCheckHandler((_wc, permission, requestingOrigin) =>
+    allowed.has(permission) || Boolean(decisions()[originOf(requestingOrigin)]?.[permission]));
+  // загрузки: Electron сам спрашивает, куда сохранить; мы показываем ход и никогда не открываем файл автоматически
+  ses.on('will-download', (_e, item) => {
+    const d = { id: nextDownload++, name: item.getFilename(), received: 0, total: item.getTotalBytes(), state: 'progressing', path: '' };
+    downloads.unshift(d);
+    store.log('user', 'download.start', ses.isPersistent() ? `${d.name} ${shield.hostOf(item.getURL())}` : 'приватная вкладка');
+    const sync = (state) => { d.received = item.getReceivedBytes(); d.path = item.getSavePath(); d.state = state; send('downloads-changed'); };
+    item.on('updated', (_ev, state) => sync(state));
+    item.once('done', (_ev, state) => sync(state));
+    send('open-panel', 'downloads');
+  });
   ses.setUserAgent(ses.getUserAgent().replace(/\s(Electron|izden|Izden)\/\S+/g, ''));
   ses.webRequest.onBeforeRequest((d, cb) => {
     if (settings.blockTrackers && d.resourceType !== 'mainFrame' && shield.isTracker(d.url)) {
@@ -197,6 +229,10 @@ function ensureView(tab) {
   wc.on('did-fail-load', (_e, code, desc, url, isMain) => {
     if (!isMain || code === -3) return;
     tab.url = url; tab.error = `${desc} (${code})`; tab.loading = false; update();
+  });
+  wc.on('render-process-gone', (_e, details) => {
+    if (details.reason === 'clean-exit') return;
+    tab.error = 'Вкладка перестала работать. Нажмите «Обновить».'; tab.loading = false; update();
   });
   wc.on('found-in-page', (_e, r) => send('found', { n: r.activeMatchOrdinal, total: r.matches }));
   tab.view = view;
@@ -328,7 +364,27 @@ async function pageSource(tab, cloud) {
   return { url: shield.cleanUrl(tab.url), text };
 }
 
+function requireAi() {
+  if (!settings.aiEnabled) throw new Error('AI выключен в настройках');
+}
+
+// Подтверждение личности перед выдачей пароля: Touch ID, а без него явное подтверждение
+async function confirmOwner(reason) {
+  if (process.platform === 'darwin' && systemPreferences.canPromptTouchID()) {
+    try { await systemPreferences.promptTouchID(reason); return true; } catch { return false; }
+  }
+  const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: ['Отмена', 'Подтвердить'], defaultId: 0, cancelId: 0, message: reason });
+  return response === 1;
+}
+
+function activePage() {
+  const tab = active();
+  if (!tab?.view || tab.error) throw new Error('Откройте страницу входа');
+  return tab.view.webContents;
+}
+
 async function gather({ question, scope }) {
+  requireAi();
   const q = String(question || '').trim();
   if (!q) throw new Error('Напишите вопрос');
   const tab = active();
@@ -424,7 +480,7 @@ function registerIpc() {
     return { ...rest, hasKey: Object.fromEntries(Object.keys(ai.PROVIDERS).map((p) => [p, Boolean(keys[p] || sessionKeys[p])])), providers: ai.PROVIDERS, version: app.getVersion() };
   });
   handle('settings:set', (patch) => {
-    const allowed = ['searchEngine', 'searxngUrl', 'memoryEnabled', 'retentionDays', 'excluded', 'blockTrackers', 'httpsOnly', 'provider', 'models'];
+    const allowed = ['searchEngine', 'searxngUrl', 'memoryEnabled', 'retentionDays', 'excluded', 'blockTrackers', 'httpsOnly', 'provider', 'models', 'aiEnabled'];
     for (const k of allowed) if (k in patch) settings[k] = patch[k];
     saveSettings();
     store.prune(settings.retentionDays);
@@ -442,7 +498,47 @@ function registerIpc() {
     }
     saveSettings(); store.log('user', 'key.' + mode, provider); return mode;
   });
-  handle('ai:models', (provider) => ai.listModels(provider, getKey(provider)));
+  handle('ai:models', (provider) => { requireAi(); return ai.listModels(provider, getKey(provider)); });
+
+  handle('vault:list', () => {
+    const tab = active();
+    const here = tab?.url ? originOf(tab.url) : null;
+    return { origin: here, items: vault.list().map((c) => ({ ...c, here: c.origin === here })) };
+  });
+  handle('vault:add', (c) => vault.add(c.url, c.username, c.password));
+  handle('vault:capture', async () => {
+    const wc = activePage(), url = wc.getURL();
+    const found = await wc.executeJavaScriptInIsolatedWorld(999, [{ code: readScript }]);
+    if (!found?.password) throw new Error('Заполните логин и пароль на странице и нажмите ещё раз');
+    if (wc.getURL() !== url) throw new Error('Страница изменилась, повторите');
+    return vault.add(url, found.username, found.password);
+  });
+  handle('vault:fill', async (id) => {
+    const cred = vault.get(Number(id));
+    const wc = activePage();
+    const wrong = () => originOf(wc.getURL()) !== cred?.origin;
+    if (!cred || wrong()) throw new Error('Этот пароль от другого сайта');
+    if (!await confirmOwner(`Подставить пароль для ${shield.hostOf(cred.origin)}`)) return false;
+    if (wrong()) throw new Error('Страница изменилась, пароль не подставлен');
+    const ok = await wc.executeJavaScriptInIsolatedWorld(999, [{ code: fillScript(cred.username, vault.secret(cred.id)) }]);
+    if (!ok) throw new Error('На странице нет поля пароля');
+    store.log('user', 'password.fill', shield.hostOf(cred.origin));
+    return true;
+  });
+  handle('vault:copy', async (id) => {
+    const cred = vault.get(Number(id));
+    if (!cred || !await confirmOwner(`Скопировать пароль для ${shield.hostOf(cred.origin)}`)) return false;
+    const secret = vault.secret(cred.id);
+    clipboard.writeText(secret);
+    setTimeout(() => { if (clipboard.readText() === secret) clipboard.clear(); }, 30000);
+    store.log('user', 'password.copy', shield.hostOf(cred.origin));
+    return true;
+  });
+  handle('vault:remove', (id) => vault.remove(Number(id)));
+
+  handle('downloads:list', () => downloads.map(({ path: p, ...d }) => ({ ...d, saved: Boolean(p) && d.state === 'completed' })));
+  handle('downloads:show', (id) => { const d = downloads.find((x) => x.id === id); if (d?.path) shell.showItemInFolder(d.path); });
+  handle('permissions:reset', (origin) => { delete settings.permissions[origin]; saveSettings(); store.log('user', 'permission.reset', shield.hostOf(origin)); });
   handle('ai:ask', (req) => askAi(req));
   handle('ai:preview', async (req) => {
     const { q, provider, sources } = await gather(req);
@@ -522,6 +618,11 @@ app.whenReady().then(() => {
     tabs.push({ id: nextId++, title: url ? shield.hostOf(url) : 'Новая вкладка', url, loading: false, private: false, view: null, error: null });
   }
   activeId = (tabs[settings.activeIndex] || tabs[0]).id;
+  vault = new Vault(store, {
+    available: () => safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== 'basic_text',
+    encrypt: (text) => safeStorage.encryptString(text).toString('base64'),
+    decrypt: (data) => safeStorage.decryptString(Buffer.from(data, 'base64')),
+  });
   registerIpc();
   buildMenu();
   createWindow();

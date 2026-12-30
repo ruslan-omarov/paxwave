@@ -7,6 +7,8 @@ const { Store } = require('../src/core/store');
 const agents = require('../src/core/agents');
 const ai = require('../src/core/ai');
 const { parse } = require('../src/core/commands');
+const chain = require('../src/core/chain');
+const skills = require('../src/core/skills');
 // заведомо фальшивый ключ собирается из частей, чтобы сканеры секретов не считали его настоящим
 const FAKE_KEY = ['sk', 'ant', 'api03', 'abcdefghijklmnopqrstuvwxyz'].join('-');
 
@@ -90,4 +92,35 @@ test('адресная строка', () => {
   assert.strictEqual(parse('@memory gpu').query, 'gpu');
   assert.strictEqual(parse('@monitor vendor.kz/price').url, 'https://vendor.kz/price');
   assert.strictEqual(parse('@research что нового').scope, 'memory');
+});
+
+test('цепочка: правка и удаление записей видны, доказательство проверяется', () => {
+  const s = new Store();
+  s.log('user', 'a'); s.log('user', 'b');
+  const { id } = s.remember({ url: 'https://v.com/price', title: 'Цена', text: 'Цена 10' });
+  assert.strictEqual(s.verifyChain().ok, true);
+  const proof = s.proof(id);
+  assert.strictEqual(chain.verifyProof(proof), true);
+  assert.strictEqual(chain.verifyProof({ ...proof, text: 'Цена 99' }), false);
+  s.forget(id);
+  assert.strictEqual(s.proof(id), null);
+  assert.strictEqual(s.verifyChain().ok, true);
+  s.q("UPDATE audit SET action='x' WHERE action='a'").run();
+  assert.strictEqual(s.verifyChain().ok, false);
+  s.q("UPDATE audit SET action='a' WHERE action='x'").run();
+  s.q("DELETE FROM audit WHERE action='b'").run();
+  assert.strictEqual(s.verifyChain().ok, false);
+});
+
+test('поддельные адреса и пользовательские навыки', () => {
+  assert.ok(shield.lookalike('https://xn--pple-43d.com/'));
+  assert.ok(shield.lookalike('https://kаspi.kz/'));
+  for (const ok of ['https://kaspi.kz/', 'https://сайт.рф/', 'https://қазақстан.қаз/']) assert.strictEqual(shield.lookalike(ok), null, ok);
+  const fs = require('node:fs'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'skills-'));
+  fs.writeFileSync(path.join(dir, 'ok.json'), JSON.stringify({ title: 'Мой', prompt: 'Сделай', scope: 'page' }));
+  fs.writeFileSync(path.join(dir, 'bad.json'), '{oops');
+  const list = skills.load(dir);
+  assert.ok(list.some((x) => x.id === 'user:ok'));
+  assert.ok(!list.some((x) => x.id === 'user:bad'));
 });

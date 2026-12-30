@@ -111,7 +111,17 @@ async function until(fn, label, ms = 15000) {
   await shot('05-settings');
   step('панели Shield и настроек');
 
+  await ui.click('nav [data-panel=shield]');
+  await ui.click('#verify');
+  await until(async () => /Цепочка цела/.test(await ui.locator('#verdict').innerText()), 'проверка цепочки');
+  step('журнал проходит проверку целостности');
+
   await ui.click('#aibtn');
+  await ui.selectOption('#skill', 'summary');
+  await ui.click('#peek');
+  await until(async () => /Уйдёт в|Локальная модель/.test(await ui.locator('#answer').innerText()), 'предпросмотр');
+  await shot('06-glass');
+  step('навык подставляется, видно, что уйдёт в модель');
   await ui.fill('#question', 'что тут?');
   await ui.click('#panelbody button.primary');
   await until(async () => (await ui.locator('#answer .card').count()) > 0, 'ответ AI');
